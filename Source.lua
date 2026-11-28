@@ -225,7 +225,10 @@ local Tween = {}
 setmetatable(Tween, {
 	__call = function(self, object: Instance, goal: table, callback, tweenin)
 		local tween = TweenService:Create(object, tweenin or Tween.Info(), goal)
-		tween.Completed:Connect(callback or function() end)
+		-- Only connect Completed when there is something to run (was: one empty connection per tween).
+		if callback then
+			tween.Completed:Once(callback)
+		end
 		tween:Play()
 	end,
 })
@@ -988,13 +991,22 @@ local connections = {}
 --// SECTION : Methods
 
 -- used so the index system allows for universal linking without breaking
+local PathCache = {}
 local function GetNestedValue(tbl, path)
+	local segments = PathCache[path]
+	if not segments then
+		segments = {}
+		for segment in string.gmatch(path, "[^%.]+") do
+			segments[#segments + 1] = segment
+		end
+		PathCache[path] = segments
+	end
 	local current = tbl
-	for segment in string.gmatch(path, "[^%.]+") do
+	for i = 1, #segments do
 		if typeof(current) ~= "table" then
 			return nil
 		end
-		current = current[segment]
+		current = current[segments[i]]
 	end
 	return current
 end
@@ -1091,27 +1103,38 @@ local ConfigMethods = {
 	end,
 }
 
+-- One BindableEvent listener drives every themed object (previously one connection and one
+-- spawned thread per binding, never cleaned up). Bindings drop out when their object is destroyed.
+local ThemeBindings = {}
+local ThemeBindingCount = 0
+
+local function applyThemeBinding(object, property, themeKey)
+	local value = GetNestedValue(Starlight.CurrentTheme, themeKey)
+	if object.ClassName == "UIGradient" and typeof(value) == "Color3" then
+		object[property] = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, value),
+			ColorSequenceKeypoint.new(1, value),
+		})
+		return
+	end
+	object[property] = value
+end
+
+themeEvent.Event:Connect(function()
+	for id, binding in pairs(ThemeBindings) do
+		pcall(applyThemeBinding, binding[1], binding[2], binding[3])
+	end
+end)
+
 local ThemeMethods = {
 	bindTheme = function(object: GuiObject, property, themeKey)
-		local function set()
-			pcall(task.spawn, function()
-				if
-					object.ClassName == "UIGradient"
-					and typeof(GetNestedValue(Starlight.CurrentTheme, themeKey)) == "Color3"
-				then
-					object[property] = ColorSequence.new({
-						ColorSequenceKeypoint.new(0, GetNestedValue(Starlight.CurrentTheme, themeKey)),
-						ColorSequenceKeypoint.new(1, GetNestedValue(Starlight.CurrentTheme, themeKey)),
-					})
-					return
-				end
-
-				object[property] = GetNestedValue(Starlight.CurrentTheme, themeKey)
-			end)
-		end
-
-		themeEvent.Event:Connect(set)
-		set()
+		ThemeBindingCount += 1
+		local id = ThemeBindingCount
+		ThemeBindings[id] = { object, property, themeKey }
+		pcall(object.Destroying.Once, object.Destroying, function()
+			ThemeBindings[id] = nil
+		end)
+		pcall(applyThemeBinding, object, property, themeKey)
 	end,
 	encodeTheme = function(theme)
 		local function serialize(data)
@@ -1175,6 +1198,405 @@ local ThemeMethods = {
 		return deserialize(decoded)
 	end,
 }
+
+
+--// SECTION : Extensions
+
+-- Shared notification state (declared here so the profiler below can read it).
+local ExpiredNotifications = {}
+local ActiveNotificationCount = 0
+
+-- Element decoration -------------------------------------------------------------------------
+-- Every element created inside a groupbox gets :SetVisible(bool) / :IsVisible() without each
+-- element constructor having to implement them.
+local SearchHidden = setmetatable({}, { __mode = "k" })
+
+local function collectElementInstances(groupbox, key, element)
+	local list, seen = {}, {}
+	local function add(inst)
+		if typeof(inst) == "Instance" and not seen[inst] then
+			seen[inst] = true
+			list[#list + 1] = inst
+		end
+	end
+	add(element.Instance)
+	local parent = groupbox.ParentingItem
+	if parent and type(key) == "string" then
+		for _, child in ipairs(parent:GetChildren()) do
+			if child.Name == key then
+				add(child)
+			end
+		end
+	end
+	return list
+end
+
+function Starlight._DecorateGroupbox(groupbox)
+	setmetatable(groupbox.Elements, {
+		__newindex = function(tbl, key, element)
+			if type(element) == "table" and element.SetVisible == nil then
+				-- Remembers which instances it hid so multi-variant elements (e.g. buttons with two
+				-- style clones) only get their originally visible variant back.
+				local hiddenByCall = {}
+				function element:SetVisible(visible: boolean)
+					if visible then
+						for inst in pairs(hiddenByCall) do
+							inst.Visible = true
+						end
+						table.clear(hiddenByCall)
+					else
+						for _, inst in ipairs(collectElementInstances(groupbox, key, element)) do
+							if inst.Visible then
+								hiddenByCall[inst] = true
+								inst.Visible = false
+							end
+						end
+					end
+				end
+				function element:IsVisible()
+					for _, inst in ipairs(collectElementInstances(groupbox, key, element)) do
+						if inst.Visible then
+							return true
+						end
+					end
+					return false
+				end
+			end
+			rawset(tbl, key, element)
+		end,
+	})
+end
+
+-- Element search -------------------------------------------------------------------------------
+-- An element matches when its own name or the name of anything nested inside it (a bind attached
+-- to a toggle, for example) contains the query. `query` must already be lowercase.
+local function elementMatches(element, query)
+	if query == "" then
+		return true
+	end
+	local function nameHit(values)
+		local name = type(values) == "table" and values.Name
+		return type(name) == "string" and string.find(string.lower(name), query, 1, true) ~= nil
+	end
+	if nameHit(element.Values) then
+		return true
+	end
+	if type(element.NestedElements) == "table" then
+		for _, nested in next, element.NestedElements do
+			if nameHit(nested.Values) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Returns { {Path = "...", Name = "...", Element = element}, ... } for every element that matches
+-- the query (case-insensitive).
+function Starlight:SearchElements(query)
+	query = string.lower(tostring(query or ""))
+	local results = {}
+	if not Starlight.Window then
+		return results
+	end
+	for tsecidx, tabsection in next, Starlight.Window.TabSections do
+		for tidx, tab in next, tabsection.Tabs do
+			for grpidx, groupbox in next, tab.Groupboxes do
+				if groupbox.Elements then
+					for idx, element in next, groupbox.Elements do
+						local name = element.Values and element.Values.Name
+						if type(name) == "string" and elementMatches(element, query) then
+							results[#results + 1] = {
+								Path = `{tsecidx}.Tabs.{tidx}.Groupboxes.{grpidx}.Elements.{idx}`,
+								Name = name,
+								Element = element,
+								Groupbox = groupbox,
+								Key = idx,
+							}
+						end
+					end
+				end
+			end
+		end
+	end
+	return results
+end
+
+-- Hides every element that doesn't match the query; an empty query restores everything that
+-- the search itself hid (elements hidden by your own code stay hidden).
+function Starlight:FilterElements(query)
+	query = string.lower(tostring(query or ""))
+	if not Starlight.Window then
+		return 0
+	end
+	local matches = 0
+	for tsecidx, tabsection in next, Starlight.Window.TabSections do
+		for tidx, tab in next, tabsection.Tabs do
+			for grpidx, groupbox in next, tab.Groupboxes do
+				if groupbox.Elements then
+					for idx, element in next, groupbox.Elements do
+						local hit = elementMatches(element, query)
+						if hit then
+							matches += 1
+						end
+						for _, inst in ipairs(collectElementInstances(groupbox, idx, element)) do
+							if hit then
+								if SearchHidden[inst] then
+									SearchHidden[inst] = nil
+									inst.Visible = true
+								end
+							elseif inst.Visible then
+								SearchHidden[inst] = true
+								inst.Visible = false
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return matches
+end
+
+local searchBox
+function Starlight:ToggleSearch()
+	local window = Starlight.Window
+	if not window then
+		return
+	end
+	if searchBox and searchBox.Parent then
+		searchBox:Destroy()
+		searchBox = nil
+		Starlight:FilterElements("")
+		return
+	end
+
+	local box = Instance.new("TextBox")
+	box.Name = "StarlightSearch"
+	box.AnchorPoint = Vector2.new(1, 0)
+	box.Position = UDim2.new(1, -12, 0, 52)
+	box.Size = UDim2.fromOffset(220, 30)
+	box.ZIndex = 500
+	box.ClearTextOnFocus = false
+	box.PlaceholderText = "Search elements..."
+	box.Text = ""
+	box.TextSize = 14
+	box.Font = Enum.Font.GothamMedium
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.BorderSizePixel = 0
+	local padding = Instance.new("UIPadding")
+	padding.PaddingLeft = UDim.new(0, 10)
+	padding.PaddingRight = UDim.new(0, 10)
+	padding.Parent = box
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = box
+	local stroke = Instance.new("UIStroke")
+	stroke.Parent = box
+	ThemeMethods.bindTheme(box, "BackgroundColor3", "Backgrounds.Medium")
+	ThemeMethods.bindTheme(box, "TextColor3", "Foregrounds.Light")
+	ThemeMethods.bindTheme(box, "PlaceholderColor3", "Foregrounds.Medium")
+	ThemeMethods.bindTheme(stroke, "Color", "Foregrounds.Dark")
+	box.Parent = window.Instance
+	searchBox = box
+
+	local token = 0
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		token += 1
+		local mine = token
+		task.delay(0.15, function() -- debounce typing
+			if mine == token and box.Parent then
+				Starlight:FilterElements(box.Text)
+			end
+		end)
+	end)
+	box.FocusLost:Connect(function(enterPressed)
+		if box.Text == "" and box.Parent then
+			box:Destroy()
+			searchBox = nil
+		end
+	end)
+	box:CaptureFocus()
+end
+
+connections.__searchHotkey = UserInputService.InputBegan:Connect(function(input, processed)
+	if
+		input.KeyCode == Enum.KeyCode.F
+		and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl))
+		and Starlight.Window
+		and not Starlight.Minimized
+	then
+		Starlight:ToggleSearch()
+	end
+end)
+
+-- UI scale -------------------------------------------------------------------------------------
+-- Starlight:SetScale(0.6 .. 1.5) or Starlight:SetScale("auto") (fits small screens / phones).
+function Starlight:SetScale(scale)
+	local window = Starlight.Window
+	if not window then
+		return false, "No window."
+	end
+	if scale == "auto" then
+		local viewport = Camera and Camera.ViewportSize or Vector2.new(1920, 1080)
+		scale = math.clamp(viewport.X / 1100, 0.7, 1)
+	end
+	scale = math.clamp(tonumber(scale) or 1, 0.6, 1.5)
+
+	local uiScale = window.Instance:FindFirstChild("StarlightWindowScale")
+	if not uiScale then
+		uiScale = Instance.new("UIScale")
+		uiScale.Name = "StarlightWindowScale"
+		uiScale.Parent = window.Instance
+	end
+	Tween(uiScale, { Scale = scale }, nil, Tween.Info("Exponential", "Out", 0.3))
+	Starlight.Scale = scale
+	return true, scale
+end
+
+-- Keybind conflicts ----------------------------------------------------------------------------
+local function isKeyName(value)
+	if type(value) ~= "string" then
+		return false
+	end
+	local ok, key = pcall(function()
+		return Enum.KeyCode[value]
+	end)
+	return ok and key ~= nil
+end
+
+-- Returns { [KeyName] = { "Bind A", "Bind B", ... } } for keys used by more than one bind
+-- (the window toggle key counts too). Best-effort: binds are recognised by a key-name value
+-- plus a ChangedCallback/OnChangedCallback.
+function Starlight:FindKeybindConflicts()
+	local usage = {}
+	local function add(key, name)
+		usage[key] = usage[key] or {}
+		table.insert(usage[key], name)
+	end
+	local function consider(values, fallbackName)
+		if
+			type(values) == "table"
+			and (values.ChangedCallback ~= nil or values.OnChangedCallback ~= nil)
+			and isKeyName(values.CurrentValue)
+		then
+			add(values.CurrentValue, tostring(values.Name or fallbackName))
+		end
+	end
+
+	if isKeyName(Starlight.WindowKeybind) then
+		add(Starlight.WindowKeybind, "Window toggle")
+	end
+	if Starlight.Window then
+		for _, tabsection in next, Starlight.Window.TabSections do
+			for _, tab in next, tabsection.Tabs do
+				for _, groupbox in next, tab.Groupboxes do
+					for idx, element in next, (groupbox.Elements or {}) do
+						consider(element.Values, idx)
+						if type(element.NestedElements) == "table" then
+							for nidx, nested in next, element.NestedElements do
+								consider(nested.Values, nidx)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local conflicts = {}
+	for key, names in pairs(usage) do
+		if #names > 1 then
+			conflicts[key] = names
+		end
+	end
+	return conflicts
+end
+
+function Starlight:WarnKeybindConflict(newKey)
+	if not isKeyName(newKey) then
+		return
+	end
+	local names = Starlight:FindKeybindConflicts()[newKey]
+	if names then
+		Starlight:Notification({
+			Title = "Keybind Conflict",
+			Content = `{newKey} is bound to {#names} things: {table.concat(names, ", ")}`,
+			Icon = 6031071057,
+			Duration = 5,
+		})
+	end
+end
+
+-- Profiler overlay -----------------------------------------------------------------------------
+local profilerLabel
+function Starlight:ToggleProfiler()
+	if profilerLabel and profilerLabel.Parent then
+		profilerLabel:Destroy()
+		profilerLabel = nil
+		return false
+	end
+	if not Starlight.Instance then
+		return false
+	end
+
+	local label = Instance.new("TextLabel")
+	label.Name = "StarlightProfiler"
+	label.AnchorPoint = Vector2.new(0, 1)
+	label.Position = UDim2.new(0, 8, 1, -8)
+	label.Size = UDim2.fromOffset(250, 96)
+	label.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
+	label.BackgroundTransparency = 0.25
+	label.TextColor3 = Color3.fromRGB(235, 235, 240)
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextYAlignment = Enum.TextYAlignment.Top
+	label.Font = Enum.Font.RobotoMono
+	label.TextSize = 12
+	label.ZIndex = 1000
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingTop = UDim.new(0, 6)
+	pad.Parent = label
+	Instance.new("UICorner").Parent = label
+	label.Parent = Starlight.Instance
+	profilerLabel = label
+
+	task.spawn(function()
+		local frames, last = 0, os.clock()
+		local frameConn = RunService.Heartbeat:Connect(function()
+			frames += 1
+		end)
+		local descendants = 0
+		local nextCount = 0
+		while label.Parent do
+			task.wait(0.5)
+			local now = os.clock()
+			local fps = frames / math.max(now - last, 1e-3)
+			frames, last = 0, now
+			if now >= nextCount then -- walking the tree is the expensive part, do it rarely
+				descendants = #Starlight.Instance:GetDescendants()
+				nextCount = now + 3
+			end
+			local activeBindings = 0
+			for _ in pairs(ThemeBindings) do
+				activeBindings += 1
+			end
+			label.Text = string.format(
+				"Starlight profiler\nFPS %d | mem %d MB\nGUI instances %d\nTheme bindings %d\nNotifications %d active / %d kept",
+				math.floor(fps + 0.5),
+				math.floor(StatsService:GetTotalMemoryUsageMb()),
+				descendants,
+				activeBindings,
+				ActiveNotificationCount,
+				#ExpiredNotifications
+			)
+		end
+		frameConn:Disconnect()
+	end)
+	return true
+end
+
+--// ENDSECTION
 
 -- Removes item from a provided table via the value of the item
 -- and tablre is not a typo, table was already taken by roblox's core scripting
@@ -1501,13 +1923,11 @@ local function Hide(Interface, JustHide: boolean?, Notify: boolean?, Bind: strin
 			end
 
 			if v.ClassName == "TextLabel" or v.ClassName == "TextBox" or v.ClassName == "TextButton" then
-				Tween(v, { BackgroundTransparency = 1 })
-				Tween(v, { TextTransparency = 1 })
+				Tween(v, { BackgroundTransparency = 1, TextTransparency = 1 })
 			end
 
 			if v.ClassName == "ImageLabel" or v.ClassName == "ImageButton" then
-				Tween(v, { BackgroundTransparency = 1 })
-				Tween(v, { ImageTransparency = 1 })
+				Tween(v, { BackgroundTransparency = 1, ImageTransparency = 1 })
 			end
 
 			if v.ClassName == "UIStroke" or Interface.ClassName == "UIGradient" then
@@ -1563,13 +1983,11 @@ local function Hide(Interface, JustHide: boolean?, Notify: boolean?, Bind: strin
 			or Interface.ClassName == "TextBox"
 			or Interface.ClassName == "TextButton"
 		then
-			Tween(Interface, { BackgroundTransparency = 1 })
-			Tween(Interface, { TextTransparency = 1 })
+			Tween(Interface, { BackgroundTransparency = 1, TextTransparency = 1 })
 		end
 
 		if Interface.ClassName == "ImageLabel" or Interface.ClassName == "ImageButton" then
-			Tween(Interface, { BackgroundTransparency = 1 })
-			Tween(Interface, { ImageTransparency = 1 })
+			Tween(Interface, { BackgroundTransparency = 1, ImageTransparency = 1 })
 		end
 
 		if Interface.ClassName == "UIStroke" or Interface.ClassName == "UIGradient" then
@@ -1865,31 +2283,52 @@ local function AddToolTip(InfoStr, HoverInstance)
 		tooltip.Position = UDim2.fromOffset(Mouse.X + 15, Mouse.Y + 20)
 	end
 
+	-- The per-frame step only exists while the pointer is over the element.
+	local stepConnection
+	local stepFunction
+	local function startStep()
+		if not stepConnection and stepFunction then
+			stepConnection = RunService.RenderStepped:Connect(stepFunction)
+		end
+	end
+	local function stopStep()
+		if stepConnection then
+			stepConnection:Disconnect()
+			stepConnection = nil
+		end
+	end
+
 	if HoverInstance then
 		HoverInstance.MouseEnter:Connect(function()
 			IsHovering = true
 			lastMousePos = Vector2.new(Mouse.X, Mouse.Y)
 			hoverTime = 0
+			startStep()
 		end)
 
 		HoverInstance.MouseLeave:Connect(function()
 			IsHovering = false
 			tooltip.Visible = false
+			stopStep()
 		end)
+
+		HoverInstance.Destroying:Connect(stopStep)
 
 		HoverInstance:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
 			local p, pos, size = Mouse, HoverInstance.AbsolutePosition, HoverInstance.AbsoluteSize
 			if not (p.X >= pos.X and p.X <= pos.X + size.X and p.Y >= pos.Y and p.Y <= pos.Y + size.Y) then
 				IsHovering = false
 				tooltip.Visible = false
+				stopStep()
 			else
 				IsHovering = true
 				lastMousePos = Vector2.new(Mouse.X, Mouse.Y)
 				hoverTime = 0
+				startStep()
 			end
 		end)
 
-		RunService.RenderStepped:Connect(function(dt)
+		stepFunction = function(dt)
 			if not IsHovering then
 				return
 			end
@@ -1909,7 +2348,7 @@ local function AddToolTip(InfoStr, HoverInstance)
 					end
 				end
 			end
-		end)
+		end
 	end
 
 	updateTooltipPos()
@@ -2254,6 +2693,10 @@ StarlightUI.Destroying:Connect(function()
 	end
 end)
 
+-- Expired notifications are kept as history for the notification panel; cap how many we keep.
+Starlight.MaxNotificationHistory = 40
+Starlight.MaxVisibleNotifications = 6
+
 function Starlight:Notification(data)
 	--[[
 	NotificationSettings = {
@@ -2278,6 +2721,11 @@ function Starlight:Notification(data)
 	end]]
 
 	task.spawn(function()
+		-- Queue instead of stacking unlimited notifications on screen.
+		while ActiveNotificationCount >= (Starlight.MaxVisibleNotifications or 6) do
+			task.wait(0.25)
+		end
+		ActiveNotificationCount += 1
 		local creationTime = tick()
 
 		-- Notification Object Creation
@@ -2304,20 +2752,20 @@ function Starlight:Notification(data)
 			end
 		end
 
-		local lastDurationUpdate = -1
-		table.insert(
-			connections,
-			RunService.RenderStepped:Connect(function()
-				local elapsed = tick() - creationTime
-				if elapsed - lastDurationUpdate < 0.5 then
-					return
-				end
-				lastDurationUpdate = elapsed
-				pcall(setDuration, elapsed)
-			end)
-		)
+		-- Refresh the "Xs ago" label twice a second; the loop ends when the notification is destroyed.
+		task.spawn(function()
+			while newNotification:IsDescendantOf(game) do
+				pcall(setDuration, tick() - creationTime)
+				task.wait(0.5)
+			end
+		end)
 
-		notificationAcrylicEvent.Event:Connect(function()
+		local notificationAcrylicConnection
+		notificationAcrylicConnection = notificationAcrylicEvent.Event:Connect(function()
+			if not newNotification:IsDescendantOf(game) then
+				notificationAcrylicConnection:Disconnect()
+				return
+			end
 			if newNotification.BackgroundTransparency == 1 then
 				return
 			end
@@ -2451,6 +2899,7 @@ function Starlight:Notification(data)
 		data.Duration = data.Duration or math.min(math.max((#newNotification.Description.Text * 0.1) + 2.5, 3), 10)
 		if data.Duration >= 0 then
 			task.wait(data.Duration)
+			ActiveNotificationCount = math.max(0, ActiveNotificationCount - 1)
 
 			pcall(function()
 				if not Starlight.NotificationsOpen then
@@ -2520,6 +2969,15 @@ function Starlight:Notification(data)
 				end
 
 				CollectionService:AddTag(newNotification, "__starlight_ExpiredNotification")
+			table.insert(ExpiredNotifications, newNotification)
+			if not Starlight.NotificationsOpen then
+				while #ExpiredNotifications > (Starlight.MaxNotificationHistory or 40) do
+					local oldest = table.remove(ExpiredNotifications, 1)
+					if oldest then
+						pcall(oldest.Destroy, oldest)
+					end
+				end
+			end
 			end)
 		end
 		return newNotification
@@ -3441,7 +3899,14 @@ function Starlight:CreateWindow(WindowSettings)
 
 		task.spawn(function()
 			local lastClockSecond
-			connections.__homeTabTime = RunService.RenderStepped:Connect(function()
+			local clockAlive = true
+			-- Same Disconnect() interface as before so existing cleanup code keeps working.
+			connections.__homeTabTime = {
+				Disconnect = function()
+					clockAlive = false
+				end,
+			}
+			local function updateClock()
 				local nowSecond = os.time()
 				if nowSecond == lastClockSecond then
 					return
@@ -3466,7 +3931,12 @@ function Starlight:CreateWindow(WindowSettings)
 
 				Tab.Instances.Page.clock.Text =
 					`{formatted}\n{string.format("%02d / %02d / %02d", t.day, t.month, t.year % 100)}`
-			end)
+			end
+
+			while clockAlive and Tab.Instances.Page:IsDescendantOf(game) do
+				pcall(updateClock)
+				task.wait(1 - (os.clock() % 1) + 0.01)
+			end
 		end)
 
 		for _, column in pairs(Tab.Instances.Page.Holder:GetChildren()) do
@@ -3567,7 +4037,8 @@ function Starlight:CreateWindow(WindowSettings)
 
 				local playersFriends = {}
 				local friendsInTotal = 0
-				local onlineFriends = #Player:GetFriendsOnline()
+				local onlineOk, onlineList = pcall(Player.GetFriendsOnline, Player)
+				local onlineFriends = onlineOk and #onlineList or 0
 				local friendsInGame = 0
 
 				local list = Players:GetFriendsAsync(Player.UserId)
@@ -3585,8 +4056,12 @@ function Starlight:CreateWindow(WindowSettings)
 						list:AdvanceToNextPageAsync()
 					end
 				end
-				for i, v in pairs(playersFriends) do
-					if Players:FindFirstChild(v.Username) then
+				local inServer = {}
+				for _, plr in ipairs(Players:GetPlayers()) do
+					inServer[plr.UserId] = true
+				end
+				for _, v in ipairs(playersFriends) do
+					if inServer[v.Id] then
 						friendsInGame += 1
 					end
 				end
@@ -4173,6 +4648,7 @@ function Starlight:CreateWindow(WindowSettings)
 					ClassName = "Groupbox",
 				}
 
+				Starlight._DecorateGroupbox(Groupbox)
 				local GroupboxTemplateInstance = nil
 
 				task.spawn(function()
@@ -4948,7 +5424,13 @@ function Starlight:CreateWindow(WindowSettings)
 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
 					ElementSettings.HoldToInteract = ElementSettings.HoldToInteract or false
 					ElementSettings.SyncToggleState = ElementSettings.SyncToggleState or true
-					ElementSettings.ChangedCallback = ElementSettings.ChangedCallback or function() end
+					do
+						local userChanged = ElementSettings.ChangedCallback or function() end
+						ElementSettings.ChangedCallback = function(newKey)
+							userChanged(newKey)
+							pcall(Starlight.WarnKeybindConflict, Starlight, newKey)
+						end
+					end
 
 					local Element = {
 						Values = ElementSettings,
@@ -6781,7 +7263,13 @@ function Starlight:CreateWindow(WindowSettings)
 						if NestedSettings.SyncToggleState == nil then
 							NestedSettings.SyncToggleState = true
 						end
-						NestedSettings.OnChangedCallback = NestedSettings.OnChangedCallback or function() end
+						do
+							local userChanged = NestedSettings.OnChangedCallback or function() end
+							NestedSettings.OnChangedCallback = function(...)
+								userChanged(...)
+								pcall(Starlight.WarnKeybindConflict, Starlight, (...))
+							end
+						end
 						if isToggle then
 							NestedSettings.Callback = NestedSettings.Callback or function() end
 						end
@@ -10297,6 +10785,14 @@ function Starlight:CreateWindow(WindowSettings)
 		mainWindow.Content.Topbar.Search["MouseLeave"]:Connect(function()
 			Tween(mainWindow.Content.Topbar.Search, { ImageColor3 = Starlight.CurrentTheme.Foregrounds.Dark })
 		end)
+		mainWindow.Content.Topbar.Search.InputBegan:Connect(function(input)
+			if
+				input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch
+			then
+				Starlight:ToggleSearch()
+			end
+		end)
 
 		for _, Button in pairs(mainWindow.Content.Topbar.Controls:GetChildren()) do
 			if Button.ClassName == "TextButton" then
@@ -10439,7 +10935,7 @@ function Starlight.FileSystem:BuildFolderTree(FileSettings)
 				Starlight.FileSystem.Folder,
 				`{Starlight.FileSystem.Folder}/{FileSettings.RootFolder}/{FileSettings.ConfigFolder}`,
 				`{Starlight.FileSystem.Folder}/{FileSettings.RootFolder}/{FileSettings.ConfigFolder}/configs`,
-				`{Starlight.FileSystem.Folder}/{FileSettings.RootFolder}}/{FileSettings.ConfigFolder}/themes`,
+				`{Starlight.FileSystem.Folder}/{FileSettings.RootFolder}/{FileSettings.ConfigFolder}/themes`,
 			}
 		end
 	else
@@ -10459,16 +10955,11 @@ function Starlight.FileSystem:BuildFolderTree(FileSettings)
 	end
 end
 
-function Starlight.FileSystem:SaveConfig(file, path)
-	if isStudio or not isfile then
-		return "Config system unavailable."
+-- Builds the JSON for the current window state without touching the file system.
+function Starlight.FileSystem:SerializeConfig()
+	if not Starlight.Window then
+		return false, "No window to serialize."
 	end
-
-	if not path or not file then
-		return false, "Please select a config file."
-	end
-
-	local fullPath = `{path}{file}{Starlight.FileSystem.FileExtension}`
 
 	local data = {
 		objects = {},
@@ -10514,6 +11005,44 @@ function Starlight.FileSystem:SaveConfig(file, path)
 		return false, "Unable to encode into JSON data"
 	end
 
+	return true, encoded
+end
+
+-- Applies a JSON string produced by SerializeConfig to the current window.
+function Starlight.FileSystem:ApplyConfig(json)
+	local success, decoded = pcall(HttpService.JSONDecode, HttpService, json)
+	if not success or type(decoded) ~= "table" or type(decoded.objects) ~= "table" then
+		return false, "Unable to decode JSON data."
+	end
+
+	for _, object in next, decoded.objects do
+		task.spawn(function()
+			local ok, err = pcall(ConfigMethods.Load, object.idx, object.data)
+			if not ok then
+				warn(`Starlight | failed to load config entry {tostring(object.idx)}: {tostring(err)}`)
+			end
+		end)
+	end
+
+	return true
+end
+
+function Starlight.FileSystem:SaveConfig(file, path)
+	if isStudio or not isfile then
+		return "Config system unavailable."
+	end
+
+	if not path or not file then
+		return false, "Please select a config file."
+	end
+
+	local fullPath = `{path}{file}{Starlight.FileSystem.FileExtension}`
+
+	local success, encoded = Starlight.FileSystem:SerializeConfig()
+	if not success then
+		return false, encoded
+	end
+
 	writefile(fullPath, encoded)
 	return true
 end
@@ -10532,18 +11061,58 @@ function Starlight.FileSystem:LoadConfig(file, path)
 		return false, "Invalid file."
 	end
 
-	local success, decoded = pcall(HttpService.JSONDecode, HttpService, readfile(fullPath))
+	return Starlight.FileSystem:ApplyConfig(readfile(fullPath))
+end
+
+-- Copies the current config to the clipboard (when the executor supports setclipboard) and returns it.
+function Starlight.FileSystem:ExportConfig()
+	local success, encoded = Starlight.FileSystem:SerializeConfig()
 	if not success then
-		return false, "Unable to decode JSON data."
+		return false, encoded
 	end
-
-	for _, object in next, decoded.objects do
-		task.spawn(function()
-			ConfigMethods.Load(object.idx, object.data)
-		end)
+	if setclipboard then
+		pcall(setclipboard, encoded)
 	end
+	return true, encoded
+end
 
+-- Loads a config from a JSON string (for example one pasted from another player).
+function Starlight.FileSystem:ImportConfig(json)
+	if type(json) ~= "string" or json == "" then
+		return false, "Nothing to import."
+	end
+	return Starlight.FileSystem:ApplyConfig(json)
+end
+
+-- Saves the config every `interval` seconds, but only when something actually changed.
+local autosaveToken = 0
+function Starlight.FileSystem:EnableAutosave(file, path, interval)
+	if isStudio or not writefile then
+		return false, "Config system unavailable."
+	end
+	autosaveToken += 1
+	local token = autosaveToken
+	interval = math.max(tonumber(interval) or 30, 5)
+
+	task.spawn(function()
+		local lastSaved
+		while token == autosaveToken and Starlight.Instance and Starlight.Instance.Parent do
+			task.wait(interval)
+			if token ~= autosaveToken then
+				break
+			end
+			local ok, encoded = Starlight.FileSystem:SerializeConfig()
+			if ok and encoded ~= lastSaved then
+				lastSaved = encoded
+				pcall(writefile, `{path}{file}{Starlight.FileSystem.FileExtension}`, encoded)
+			end
+		end
+	end)
 	return true
+end
+
+function Starlight.FileSystem:DisableAutosave()
+	autosaveToken += 1
 end
 
 function Starlight.FileSystem:RefreshConfigList(path)
