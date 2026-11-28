@@ -156,8 +156,58 @@ end
 
 local isStudio = RunService:IsStudio() or false
 local website = "nebulasoftworks.xyz/starlight"
-local Acrylic = isStudio and require(ReplicatedStorage.AcrylicBundled)
-	or loadstring(game:HttpGet("https://raw." .. website .. "/AcrylicModule.luau"))()
+-- Acrylic loading: the module is cached on disk after the first download so later
+-- launches don't block on a network request. Optional overrides (set before loading):
+--   getgenv().StarlightAcrylicSource  = "<url to your own hosted AcrylicModule.luau>"
+--   getgenv().StarlightAcrylicRefresh = true  -- ignore the cache and re-download
+local ACRYLIC_CACHE_FOLDER = "Starlight"
+local ACRYLIC_CACHE_FILE = ACRYLIC_CACHE_FOLDER .. "/AcrylicModule.luau"
+
+local function compileAcrylic(source)
+	if type(source) ~= "string" or source == "" then
+		return nil
+	end
+	local ok, result = pcall(function()
+		local fn = loadstring(source)
+		return fn and fn() or nil
+	end)
+	return ok and result or nil
+end
+
+local function loadAcrylicModule()
+	if isStudio then
+		return require(ReplicatedStorage.AcrylicBundled)
+	end
+
+	local refresh = getgenv and getgenv().StarlightAcrylicRefresh
+	if not refresh and isfile and readfile then
+		local ok, cached = pcall(function()
+			return isfile(ACRYLIC_CACHE_FILE) and readfile(ACRYLIC_CACHE_FILE) or nil
+		end)
+		local module = ok and compileAcrylic(cached) or nil
+		if module then
+			return module
+		end
+	end
+
+	local url = (getgenv and getgenv().StarlightAcrylicSource) or ("https://raw." .. website .. "/AcrylicModule.luau")
+	local source = game:HttpGet(url)
+	local module = compileAcrylic(source)
+	assert(module, "Starlight: failed to load the Acrylic module")
+
+	if writefile and makefolder and isfolder then
+		pcall(function()
+			if not isfolder(ACRYLIC_CACHE_FOLDER) then
+				makefolder(ACRYLIC_CACHE_FOLDER)
+			end
+			writefile(ACRYLIC_CACHE_FILE, source)
+		end)
+	end
+
+	return module
+end
+
+local Acrylic = loadAcrylicModule()
 Acrylic.Init()
 
 local Request = (fluxus and fluxus.request)
@@ -2254,11 +2304,16 @@ function Starlight:Notification(data)
 			end
 		end
 
-		task.spawn(function() end)
+		local lastDurationUpdate = -1
 		table.insert(
 			connections,
 			RunService.RenderStepped:Connect(function()
-				pcall(setDuration, tick() - creationTime)
+				local elapsed = tick() - creationTime
+				if elapsed - lastDurationUpdate < 0.5 then
+					return
+				end
+				lastDurationUpdate = elapsed
+				pcall(setDuration, elapsed)
 			end)
 		)
 
@@ -3385,7 +3440,14 @@ function Starlight:CreateWindow(WindowSettings)
 			Players:GetUserThumbnailAsync(Player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
 
 		task.spawn(function()
+			local lastClockSecond
 			connections.__homeTabTime = RunService.RenderStepped:Connect(function()
+				local nowSecond = os.time()
+				if nowSecond == lastClockSecond then
+					return
+				end
+				lastClockSecond = nowSecond
+
 				local t = os.date("*t")
 				local hour = t.hour
 
@@ -3546,6 +3608,7 @@ function Starlight:CreateWindow(WindowSettings)
 			end
 		end
 
+		local lastLabelUpdate = 0
 		local function HeartbeatUpdate()
 			LastIteration = TimeFunction()
 			for Index = #FrameUpdateTable, 1, -1 do
@@ -3554,6 +3617,14 @@ function Starlight:CreateWindow(WindowSettings)
 			end
 
 			FrameUpdateTable[1] = LastIteration
+
+			-- Frame sampling above stays per-frame (it feeds the FPS count);
+			-- the label text only needs to refresh twice a second.
+			if LastIteration - lastLabelUpdate < 0.5 then
+				return
+			end
+			lastLabelUpdate = LastIteration
+
 			Tab.Instances.Page.Holder.Left.Server.Frame.latency.Text =
 				`<font size="14" color="#FFF" weight="semibold">Latency</font>\n{tostring(
 					math.floor(
@@ -4310,7 +4381,7 @@ function Starlight:CreateWindow(WindowSettings)
 							Element.Instance["PART_Backdrop"].Header.Text = "Callback Error"
 							warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 							print(tostring(Response))
-							wait(0.5)
+							task.wait(0.5)
 							Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
 						end
 					end)
@@ -4397,7 +4468,7 @@ function Starlight:CreateWindow(WindowSettings)
 							Element.Instance["PART_Backdrop"].Header.Text = "Callback Error"
 							warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 							print(tostring(Response))
-							wait(0.5)
+							task.wait(0.5)
 							Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
 						end
 					end)
@@ -4464,7 +4535,7 @@ function Starlight:CreateWindow(WindowSettings)
 								Element.Instance.Header.Text = "Callback Error"
 								warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 								print(tostring(Response))
-								wait(0.5)
+								task.wait(0.5)
 								Element.Instance.Header.Text = ElementSettings.Name
 							end
 						end
@@ -4492,7 +4563,7 @@ function Starlight:CreateWindow(WindowSettings)
 							Element.Instance.Header.Text = "Callback Error"
 							warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 							print(tostring(Response))
-							wait(0.5)
+							task.wait(0.5)
 							Element.Instance.Header.Text = ElementSettings.Name
 						end
 					end)
@@ -4597,7 +4668,7 @@ function Starlight:CreateWindow(WindowSettings)
 								Element.Instance.Header.Text = "Callback Error"
 								warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 								print(tostring(Response))
-								wait(0.5)
+								task.wait(0.5)
 								Element.Instance.Header.Text = ElementSettings.Name
 							end
 						end
@@ -4615,7 +4686,7 @@ function Starlight:CreateWindow(WindowSettings)
 							Element.Instance.Header.Text = "Callback Error"
 							warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 							print(tostring(Response))
-							wait(0.5)
+							task.wait(0.5)
 							Element.Instance.Header.Text = ElementSettings.Name
 						end
 					end)
@@ -4932,7 +5003,7 @@ function Starlight:CreateWindow(WindowSettings)
 										Element.Instance.Header.Text = "Callback Error"
 										warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 										print(tostring(Response))
-										wait(0.5)
+										task.wait(0.5)
 										Element.Instance.Header.Text = ElementSettings.Name
 									end
 									Element.Instance.Bind:ReleaseFocus()
@@ -4950,7 +5021,7 @@ function Starlight:CreateWindow(WindowSettings)
 										Element.Instance.Header.Text = "Callback Error"
 										warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 										print(tostring(Response))
-										wait(0.5)
+										task.wait(0.5)
 										Element.Instance.Header.Text = ElementSettings.Name
 									end
 								elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
@@ -4965,7 +5036,7 @@ function Starlight:CreateWindow(WindowSettings)
 										Element.Instance.Header.Text = "Callback Error"
 										warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 										print(tostring(Response))
-										wait(0.5)
+										task.wait(0.5)
 										Element.Instance.Header.Text = ElementSettings.Name
 									end
 								end
@@ -5006,11 +5077,11 @@ function Starlight:CreateWindow(WindowSettings)
 									Element.Instance.Header.Text = "Callback Error"
 									warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 									print(tostring(Response))
-									wait(0.5)
+									task.wait(0.5)
 									Element.Instance.Header.Text = ElementSettings.Name
 								end
 							else
-								wait(0.1)
+								task.wait(0.1)
 								if Held then
 									local Loop; Loop = RunService.Stepped:Connect(function()
 										if not Held then
@@ -5022,7 +5093,7 @@ function Starlight:CreateWindow(WindowSettings)
 												Element.Instance.Header.Text = "Callback Error"
 												warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 												print(tostring(Response))
-												wait(0.5)
+												task.wait(0.5)
 												Element.Instance.Header.Text = ElementSettings.Name
 											end
 											Loop:Disconnect()
@@ -5035,7 +5106,7 @@ function Starlight:CreateWindow(WindowSettings)
 												Element.Instance.Header.Text = "Callback Error"
 												warn("Starlight Interface Suite | "..ElementSettings.Name.." Callback Error")
 												print(tostring(Response))
-												wait(0.5)
+												task.wait(0.5)
 												Element.Instance.Header.Text = ElementSettings.Name
 											end
 										end
@@ -5259,7 +5330,7 @@ function Starlight:CreateWindow(WindowSettings)
 											Icon = 129398364168201,
 										})
 									end
-									wait(0.5)
+									task.wait(0.5)
 									ElementInstance["PART_Backdrop"].Header.Header.Text = ElementSettings.Name
 								end
 							end)
@@ -5490,7 +5561,7 @@ function Starlight:CreateWindow(WindowSettings)
 												Icon = 129398364168201,
 											})
 										end
-										wait(0.5)
+										task.wait(0.5)
 										ElementInstance.Header.Text = ElementSettings.Name
 									end
 								end
@@ -5526,7 +5597,7 @@ function Starlight:CreateWindow(WindowSettings)
 												Icon = 129398364168201,
 											})
 										end
-										wait(0.5)
+										task.wait(0.5)
 										ElementInstance.Header.Text = ElementSettings.Name
 									end
 								end)
@@ -5576,7 +5647,7 @@ function Starlight:CreateWindow(WindowSettings)
 												Icon = 129398364168201,
 											})
 										end
-										wait(0.5)
+										task.wait(0.5)
 										ElementInstance.Header.Text = ElementSettings.Name
 									end
 								end
@@ -5618,7 +5689,7 @@ function Starlight:CreateWindow(WindowSettings)
 												Icon = 129398364168201,
 											})
 										end
-										wait(0.5)
+										task.wait(0.5)
 										ElementInstance.Header.Text = ElementSettings.Name
 									end
 								end)
@@ -5679,7 +5750,7 @@ function Starlight:CreateWindow(WindowSettings)
 										Icon = 129398364168201,
 									})
 								end
-								wait(0.5)
+								task.wait(0.5)
 								for _, ElementInstance in pairs(Instances) do
 									ElementInstance.Header.Text = ElementSettings.Name
 								end
@@ -5945,7 +6016,7 @@ function Starlight:CreateWindow(WindowSettings)
 											Icon = 129398364168201,
 										})
 									end
-									wait(0.5)
+									task.wait(0.5)
 									Element.Instance.Header.Text = ElementSettings.Name
 								end
 							end
@@ -6064,7 +6135,7 @@ function Starlight:CreateWindow(WindowSettings)
 													Icon = 129398364168201,
 												})
 											end
-											wait(0.5)
+											task.wait(0.5)
 											Element.Instance.Header.Text = ElementSettings.Name
 										end
 
@@ -6365,7 +6436,7 @@ function Starlight:CreateWindow(WindowSettings)
 											Icon = 129398364168201,
 										})
 									end
-									wait(0.5)
+									task.wait(0.5)
 									Element.Instance.Header.Text = ElementSettings.Name
 								end
 							end
@@ -6436,7 +6507,7 @@ function Starlight:CreateWindow(WindowSettings)
 											Icon = 129398364168201,
 										})
 									end
-									wait(0.5)
+									task.wait(0.5)
 									Element.Instance.Header.Text = ElementSettings.Name
 								end
 							end
@@ -6556,7 +6627,7 @@ function Starlight:CreateWindow(WindowSettings)
 										Icon = 129398364168201,
 									})
 								end
-								wait(0.5)
+								task.wait(0.5)
 								Element.Instance.Header.Text = ElementSettings.Name
 							end
 
@@ -6855,7 +6926,7 @@ function Starlight:CreateWindow(WindowSettings)
 															Icon = 129398364168201,
 														})
 													end
-													wait(0.5)
+													task.wait(0.5)
 													Parent.Instance.Header.Text = ElementSettings.Name
 												end
 												NestedElement.Instance:ReleaseFocus()
@@ -6886,7 +6957,7 @@ function Starlight:CreateWindow(WindowSettings)
 															Icon = 129398364168201,
 														})
 													end
-													wait(0.5)
+													task.wait(0.5)
 													Parent.Instance.Header.Text = ElementSettings.Name
 												end
 											elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
@@ -6912,7 +6983,7 @@ function Starlight:CreateWindow(WindowSettings)
 															Icon = 129398364168201,
 														})
 													end
-													wait(0.5)
+													task.wait(0.5)
 													Parent.Instance.Header.Text = ElementSettings.Name
 												end
 											end
@@ -6945,7 +7016,7 @@ function Starlight:CreateWindow(WindowSettings)
 															Icon = 129398364168201,
 														})
 													end
-													wait(0.5)
+													task.wait(0.5)
 													Parent.Instance.Header.Text = ElementSettings.Name
 												end
 												NestedElement.Instance:ReleaseFocus()
@@ -7014,7 +7085,7 @@ function Starlight:CreateWindow(WindowSettings)
 														Icon = 129398364168201,
 													})
 												end
-												wait(0.5)
+												task.wait(0.5)
 												Parent.Instance.Header.Text = ElementSettings.Name
 											end
 										else
@@ -7045,7 +7116,7 @@ function Starlight:CreateWindow(WindowSettings)
 														Icon = 129398364168201,
 													})
 												end
-												wait(0.5)
+												task.wait(0.5)
 												Parent.Instance.Header.Text = ElementSettings.Name
 											end
 
@@ -7080,7 +7151,7 @@ function Starlight:CreateWindow(WindowSettings)
 																Icon = 129398364168201,
 															})
 														end
-														wait(0.5)
+														task.wait(0.5)
 														Parent.Instance.Header.Text = ElementSettings.Name
 													end
 												end
@@ -7110,7 +7181,7 @@ function Starlight:CreateWindow(WindowSettings)
 										Icon = 129398364168201,
 									})
 								end
-								wait(0.5)
+								task.wait(0.5)
 								Parent.Instance.Header.Text = ElementSettings.Name
 							end
 
@@ -7175,7 +7246,7 @@ function Starlight:CreateWindow(WindowSettings)
 											Icon = 129398364168201,
 										})
 									end
-									wait(0.5)
+									task.wait(0.5)
 									Parent.Instance.Header.Text = ElementSettings.Name
 								end
 
@@ -7397,7 +7468,7 @@ function Starlight:CreateWindow(WindowSettings)
 											Icon = 129398364168201,
 										})
 									end
-									wait(0.5)
+									task.wait(0.5)
 									Parent.Instance.Header.Text = Element.Values.Name
 								end
 							end
@@ -7751,7 +7822,11 @@ function Starlight:CreateWindow(WindowSettings)
 									end
 								)
 
-								RunService.RenderStepped:Connect(function()
+								local pickerStepConnection
+								pickerStepConnection = RunService.RenderStepped:Connect(function()
+									if not (mainDragging or sliderDragging or transDragging) then
+										return
+									end
 									if mainDragging then
 										local localX = math.clamp(
 											Mouse.X
@@ -7820,6 +7895,9 @@ function Starlight:CreateWindow(WindowSettings)
 										NestedElement.Values.Transparency = 1 - t
 										updateInstances()
 									end
+								end)
+								NestedElement.Instances[2].Container.Destroying:Connect(function()
+									pickerStepConnection:Disconnect()
 								end)
 							end
 
@@ -8441,7 +8519,7 @@ function Starlight:CreateWindow(WindowSettings)
 												Icon = 129398364168201,
 											})
 										end
-										wait(0.5)
+										task.wait(0.5)
 										Parent.Instance.Header.Text = ElementSettings.Name
 									end
 								else
@@ -8473,7 +8551,7 @@ function Starlight:CreateWindow(WindowSettings)
 												Icon = 129398364168201,
 											})
 										end
-										wait(0.5)
+										task.wait(0.5)
 										Parent.Instance.Header.Text = ElementSettings.Name
 									end
 								end
