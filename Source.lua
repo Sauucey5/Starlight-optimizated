@@ -1291,34 +1291,114 @@ local function elementMatches(element, query)
 	return false
 end
 
--- Returns { {Path = "...", Name = "...", Element = element}, ... } for every element that matches
--- the query (case-insensitive).
+-- Ranked search. Every word of the query must match somewhere (element name, nested names, description,
+-- groupbox name, tab name). Best matches first: exact > starts with > word start > contains > fuzzy.
+local function fieldScore(text, term)
+	if type(text) ~= "string" or text == "" then
+		return 0
+	end
+	text = string.lower(text)
+	if text == term then
+		return 100
+	end
+	if string.sub(text, 1, #term) == term then
+		return 80
+	end
+	if string.find(text, " " .. term, 1, true) then
+		return 70
+	end
+	if string.find(text, term, 1, true) then
+		return 50
+	end
+	if #term >= 3 then -- fuzzy: letters in order ("aimb" -> "Aimbot")
+		local qi = 1
+		for i = 1, #text do
+			if string.byte(text, i) == string.byte(term, qi) then
+				qi += 1
+				if qi > #term then
+					return 20
+				end
+			end
+		end
+	end
+	return 0
+end
+
+local function scoreFields(query, fields)
+	local total, count = 0, 0
+	for term in string.gmatch(query, "%S+") do
+		local best = 0
+		for _, f in ipairs(fields) do
+			local sc = fieldScore(f[1], term) * f[2]
+			if sc > best then
+				best = sc
+			end
+		end
+		if best == 0 then
+			return 0
+		end
+		total += best
+		count += 1
+	end
+	return count > 0 and total / count or 0
+end
+
+-- Returns { {Path, Name, Element, Groupbox, Key, Tab, TabName, GroupboxName, Section, Score}, ... } best first.
 function Starlight:SearchElements(query)
 	query = string.lower(tostring(query or ""))
 	local results = {}
-	if not Starlight.Window then
+	if not Starlight.Window or query:match("^%s*$") then
 		return results
 	end
 	for tsecidx, tabsection in next, Starlight.Window.TabSections do
 		for tidx, tab in next, tabsection.Tabs do
+			local tabName = type(tab.Values) == "table" and tab.Values.Name or tostring(tidx)
 			for grpidx, groupbox in next, tab.Groupboxes do
+				local groupName = type(groupbox.Values) == "table" and groupbox.Values.Name or ""
 				if groupbox.Elements then
 					for idx, element in next, groupbox.Elements do
-						local name = element.Values and element.Values.Name
-						if type(name) == "string" and elementMatches(element, query) then
-							results[#results + 1] = {
-								Path = `{tsecidx}.Tabs.{tidx}.Groupboxes.{grpidx}.Elements.{idx}`,
-								Name = name,
-								Element = element,
-								Groupbox = groupbox,
-								Key = idx,
+						local name = type(element.Values) == "table" and element.Values.Name
+						if type(name) == "string" then
+							local fields = {
+								{ name, 1 },
+								{ element.Values.Description, 0.45 },
+								{ groupName, 0.35 },
+								{ tabName, 0.35 },
 							}
+							if type(element.NestedElements) == "table" then
+								for _, nested in next, element.NestedElements do
+									if type(nested.Values) == "table" then
+										fields[#fields + 1] = { nested.Values.Name, 0.8 }
+									end
+								end
+							end
+							local score = scoreFields(query, fields)
+							if score > 0 then
+								results[#results + 1] = {
+									Path = `{tsecidx}.Tabs.{tidx}.Groupboxes.{grpidx}.Elements.{idx}`,
+									Name = name,
+									Element = element,
+									Groupbox = groupbox,
+									Key = idx,
+									Tab = tab,
+									TabName = tabName,
+									GroupboxName = groupName,
+									Section = tostring(tsecidx),
+									Score = score,
+								}
+							end
 						end
 					end
 				end
 			end
 		end
 	end
+	table.sort(results, function(x, y)
+		if x.Score ~= y.Score then
+			return x.Score > y.Score
+		end
+		return x.Name < y.Name
+	end)
 	return results
 end
 
@@ -1359,26 +1439,37 @@ function Starlight:FilterElements(query)
 end
 
 local searchBox
+local searchPanel
+local function closeSearch()
+	if searchBox then
+		searchBox:Destroy()
+		searchBox = nil
+	end
+	if searchPanel then
+		searchPanel:Destroy()
+		searchPanel = nil
+	end
+end
+
 function Starlight:ToggleSearch()
 	local window = Starlight.Window
 	if not window then
 		return
 	end
 	if searchBox and searchBox.Parent then
-		searchBox:Destroy()
-		searchBox = nil
-		Starlight:FilterElements("")
+		closeSearch()
 		return
 	end
 
+	local theme = Starlight.CurrentTheme
 	local box = Instance.new("TextBox")
 	box.Name = "StarlightSearch"
 	box.AnchorPoint = Vector2.new(1, 0)
 	box.Position = UDim2.new(1, -12, 0, 52)
-	box.Size = UDim2.fromOffset(220, 30)
+	box.Size = UDim2.fromOffset(300, 32)
 	box.ZIndex = 500
 	box.ClearTextOnFocus = false
-	box.PlaceholderText = "Search elements..."
+	box.PlaceholderText = "Search features..."
 	box.Text = ""
 	box.TextSize = 14
 	box.Font = Enum.Font.GothamMedium
@@ -1400,20 +1491,177 @@ function Starlight:ToggleSearch()
 	box.Parent = window.Instance
 	searchBox = box
 
+	-- Results dropdown (scrollable, sits under the box).
+	local panel = Instance.new("ScrollingFrame")
+	panel.Name = "StarlightSearchResults"
+	panel.AnchorPoint = Vector2.new(1, 0)
+	panel.Position = UDim2.new(1, -12, 0, 88)
+	panel.Size = UDim2.fromOffset(300, 0)
+	panel.ZIndex = 500
+	panel.BorderSizePixel = 0
+	panel.BackgroundColor3 = theme.Backgrounds.Medium
+	panel.ScrollBarThickness = 3
+	panel.CanvasSize = UDim2.new()
+	panel.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	panel.Visible = false
+	local pcorner = Instance.new("UICorner")
+	pcorner.CornerRadius = UDim.new(0, 6)
+	pcorner.Parent = panel
+	local pstroke = Instance.new("UIStroke")
+	pstroke.Color = theme.Foregrounds.Dark
+	pstroke.Parent = panel
+	local list = Instance.new("UIListLayout")
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Padding = UDim.new(0, 2)
+	list.Parent = panel
+	local ppad = Instance.new("UIPadding")
+	ppad.PaddingTop = UDim.new(0, 4)
+	ppad.PaddingBottom = UDim.new(0, 4)
+	ppad.PaddingLeft = UDim.new(0, 4)
+	ppad.PaddingRight = UDim.new(0, 6)
+	ppad.Parent = panel
+	panel.Parent = window.Instance
+	searchPanel = panel
+
+	local ROW_H, MAX_ROWS = 42, 7
+	local current = {}
+
+	local function jump(entry)
+		closeSearch()
+		if entry and entry.Tab and type(entry.Tab.Activate) == "function" then
+			pcall(entry.Tab.Activate)
+		end
+	end
+
+	local function addRow(order, title, subtitle, entry)
+		local row = Instance.new("TextButton")
+		row.Name = "Result"
+		row.LayoutOrder = order
+		row.Size = UDim2.new(1, 0, 0, ROW_H)
+		row.ZIndex = 501
+		row.AutoButtonColor = false
+		row.Text = ""
+		row.BorderSizePixel = 0
+		row.BackgroundColor3 = theme.Backgrounds.Light
+		local rc = Instance.new("UICorner")
+		rc.CornerRadius = UDim.new(0, 5)
+		rc.Parent = row
+
+		local name = Instance.new("TextLabel")
+		name.BackgroundTransparency = 1
+		name.Position = UDim2.fromOffset(10, 4)
+		name.Size = UDim2.new(1, -20, 0, 18)
+		name.ZIndex = 502
+		name.Font = Enum.Font.GothamMedium
+		name.TextSize = 14
+		name.TextXAlignment = Enum.TextXAlignment.Left
+		name.TextTruncate = Enum.TextTruncate.AtEnd
+		name.TextColor3 = theme.Foregrounds.Light
+		name.Text = title
+		name.Parent = row
+
+		local sub = Instance.new("TextLabel")
+		sub.BackgroundTransparency = 1
+		sub.Position = UDim2.fromOffset(10, 22)
+		sub.Size = UDim2.new(1, -20, 0, 16)
+		sub.ZIndex = 502
+		sub.Font = Enum.Font.Gotham
+		sub.TextSize = 12
+		sub.TextXAlignment = Enum.TextXAlignment.Left
+		sub.TextTruncate = Enum.TextTruncate.AtEnd
+		sub.TextColor3 = theme.Foregrounds.Medium
+		sub.Text = subtitle
+		sub.Parent = row
+
+		if entry then
+			row.MouseEnter:Connect(function()
+				row.BackgroundColor3 = theme.Backgrounds.Highlight
+			end)
+			row.MouseLeave:Connect(function()
+				row.BackgroundColor3 = theme.Backgrounds.Light
+			end)
+			row.MouseButton1Click:Connect(function()
+				jump(entry)
+			end)
+		end
+		row.Parent = panel
+	end
+
+	local function refresh(query)
+		for _, child in ipairs(panel:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+		current = {}
+		if query:match("^%s*$") then
+			panel.Visible = false
+			return
+		end
+
+		-- Tabs that match come first, then elements.
+		local lowered = string.lower(query)
+		local entries = {}
+		for tsecidx, tabsection in next, window.TabSections do
+			for tidx, tab in next, tabsection.Tabs do
+				local tabName = type(tab.Values) == "table" and tab.Values.Name
+				if type(tabName) == "string" then
+					local sc = scoreFields(lowered, { { tabName, 1 } })
+					if sc > 0 then
+						entries[#entries + 1] = {
+							Kind = "Tab",
+							Name = tabName,
+							Sub = "Tab  ·  " .. tostring(tsecidx),
+							Tab = tab,
+							Score = sc * 1.1,
+						}
+					end
+				end
+			end
+		end
+		for _, r in ipairs(Starlight:SearchElements(query)) do
+			r.Kind = "Element"
+			r.Sub = r.TabName .. "  ›  " .. r.GroupboxName
+			entries[#entries + 1] = r
+		end
+		table.sort(entries, function(x, y)
+			if x.Score ~= y.Score then
+				return x.Score > y.Score
+			end
+			return x.Name < y.Name
+		end)
+
+		local shown = math.min(#entries, 40)
+		if shown == 0 then
+			addRow(1, "No results", "Nothing matches \"" .. query .. "\"", nil)
+			shown = 1
+		else
+			for i = 1, shown do
+				addRow(i, entries[i].Name, entries[i].Sub, entries[i])
+				current[i] = entries[i]
+			end
+		end
+		local rows = math.min(shown, MAX_ROWS)
+		panel.Size = UDim2.fromOffset(300, rows * (ROW_H + 2) + 8)
+		panel.CanvasPosition = Vector2.zero
+		panel.Visible = true
+	end
+
 	local token = 0
 	box:GetPropertyChangedSignal("Text"):Connect(function()
 		token += 1
 		local mine = token
-		task.delay(0.15, function() -- debounce typing
+		task.delay(0.1, function() -- debounce typing
 			if mine == token and box.Parent then
-				Starlight:FilterElements(box.Text)
+				refresh(box.Text)
 			end
 		end)
 	end)
 	box.FocusLost:Connect(function(enterPressed)
-		if box.Text == "" and box.Parent then
-			box:Destroy()
-			searchBox = nil
+		if enterPressed and current[1] then
+			jump(current[1])
+		elseif box.Text == "" and box.Parent then
+			task.defer(closeSearch)
 		end
 	end)
 	box:CaptureFocus()
@@ -3842,7 +4090,8 @@ function Starlight:CreateWindow(WindowSettings)
 		until Tab.Instances.Page.Parent == tabs
 		Activate()
 
-		Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
+		Tab.Activate = Activate
+Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 
 		Tab.Instances.Button.MouseEnter:Connect(function()
 			Tab.Hover = true
@@ -4310,7 +4559,8 @@ function Starlight:CreateWindow(WindowSettings)
 				--end)
 			end
 
-			Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
+			Tab.Activate = Activate
+Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 
 			Tab.Instances.Button.MouseEnter:Connect(function()
 				Tab.Hover = true
@@ -4473,7 +4723,8 @@ function Starlight:CreateWindow(WindowSettings)
 				--end)
 			end
 
-			Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
+			Tab.Activate = Activate
+Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 
 			Tab.Instances.Button.MouseEnter:Connect(function()
 				Tab.Hover = true
