@@ -2941,6 +2941,96 @@ StarlightUI.Destroying:Connect(function()
 	end
 end)
 
+-- Hide / show the whole interface from code (same effect as the keybind or the minimize button).
+local interfaceBusy = false
+function Starlight:HideInterface(notify)
+	if interfaceBusy or Starlight.Minimized == true or not Starlight.Window then
+		return false
+	end
+	interfaceBusy = true
+	task.spawn(function()
+		pcall(function()
+			local mainWindow = Starlight.Window.Instance
+			if notify == true then
+				Hide(mainWindow, false, true, Starlight.WindowKeybind)
+			else
+				Hide(mainWindow, false, false, Starlight.WindowKeybind)
+			end
+			Hide(StarlightUI.Drag, false, false, Starlight.WindowKeybind)
+		end)
+		task.wait(0.4)
+		interfaceBusy = false
+	end)
+	return true
+end
+
+function Starlight:ShowInterface()
+	if interfaceBusy or Starlight.Minimized ~= true or not Starlight.Window then
+		return false
+	end
+	interfaceBusy = true
+	local mainWindow = Starlight.Window.Instance
+	Unhide(mainWindow)
+	Unhide(StarlightUI.Drag)
+	pcall(function()
+		Tween(mainWindow.Content.Topbar.Controls.Minimize.Fill.Icon, { Position = UDim2.fromScale(0.5, 1.5) })
+		Tween(mainWindow.Content.Topbar.Controls.Minimize.Fill, { BackgroundTransparency = 1 })
+	end)
+	task.delay(0.4, function()
+		interfaceBusy = false
+	end)
+	return true
+end
+
+function Starlight:ToggleInterface()
+	if Starlight.Minimized == true then
+		return Starlight:ShowInterface()
+	end
+	return Starlight:HideInterface()
+end
+
+-- Turns every toggle off (their callbacks run with false, so features stop cleanly).
+-- exclude = optional list of toggle names to leave alone, e.g. { "Auto Replay" }.
+-- Returns how many toggles were switched off.
+function Starlight:DisableAllToggles(exclude)
+	local skip = {}
+	if type(exclude) == "table" then
+		for key, value in next, exclude do
+			if type(key) == "string" and value == true then
+				skip[key] = true
+			elseif type(value) == "string" then
+				skip[value] = true
+			end
+		end
+	end
+	local count = 0
+	if not Starlight.Window then
+		return count
+	end
+	for _, tabsection in next, Starlight.Window.TabSections do
+		for _, tab in next, tabsection.Tabs do
+			for _, groupbox in next, tab.Groupboxes do
+				if groupbox.Elements then
+					for _, element in next, groupbox.Elements do
+						if
+							element.Class == "Toggle"
+							and type(element.Values) == "table"
+							and element.Values.CurrentValue == true
+							and not skip[element.Values.Name]
+						then
+							count += 1
+							task.spawn(function()
+								pcall(element.Set, element, { CurrentValue = false })
+							end)
+						end
+					end
+				end
+			end
+		end
+	end
+	return count
+end
+
 -- Expired notifications are kept as history for the notification panel; cap how many we keep.
 Starlight.MaxNotificationHistory = 40
 Starlight.MaxVisibleNotifications = 6
@@ -3250,6 +3340,7 @@ function Starlight:CreateWindow(WindowSettings)
 			Logo = number (asset id), **
 		},
 		
+		StartHidden = bool, ** (opens with the interface hidden; press the window keybind to open it)
 		BuildWarnings = bool, **
 		InterfaceAdvertisingPrompts = bool, **
 		NotifyOnCallbackError = bool,
@@ -3743,6 +3834,14 @@ function Starlight:CreateWindow(WindowSettings)
 			mainWindow.Visible = true
 			StarlightUI.Drag.Visible = true
 			StarlightUI.MobileToggle.Visible = UserInputService.TouchEnabled
+
+			-- WindowSettings.StartHidden: open with the interface already hidden (no notification).
+			-- It goes through the normal Hide() so the keybind / mobile button reopen it correctly.
+			if WindowSettings.StartHidden then
+				task.wait(0.1)
+				Hide(mainWindow, false, false, Starlight.WindowKeybind)
+				Hide(StarlightUI.Drag, false, false, Starlight.WindowKeybind)
+			end
 		end)
 
 		makeDraggable(mainWindow.Content.Topbar, mainWindow, StarlightUI.Drag)
@@ -4183,7 +4282,9 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 			end
 
 			while clockAlive and Tab.Instances.Page:IsDescendantOf(game) do
-				pcall(updateClock)
+				if not Starlight.Minimized then
+					pcall(updateClock)
+				end
 				task.wait(1 - (os.clock() % 1) + 0.01)
 			end
 		end)
@@ -4344,7 +4445,7 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 
 			-- Frame sampling above stays per-frame (it feeds the FPS count);
 			-- the label text only needs to refresh twice a second.
-			if LastIteration - lastLabelUpdate < 0.5 then
+			if LastIteration - lastLabelUpdate < 0.5 or Starlight.Minimized then
 				return
 			end
 			lastLabelUpdate = LastIteration
