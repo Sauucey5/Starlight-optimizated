@@ -11966,4 +11966,52 @@ end --]=]0
 	Icon = 105789146907268,
 })]]
 
+--// SECTION : Premium
+
+-- Premium support. The server decides who is premium and tells the script; the
+-- library only draws the lock. Real protection is stripping premium code server-side.
+Starlight.Premium = { Active = false, Url = "" }
+
+function Starlight:SetPremiumStatus(enabled, url)
+	Starlight.Premium.Active = enabled == true
+	if url then Starlight.Premium.Url = tostring(url) end
+end
+
+function Starlight:IsPremium()
+	return Starlight.Premium.Active == true
+end
+
+-- One feature list, two outcomes:
+--   premium user -> section + builder(tab) runs, real controls appear
+--   free user    -> section (lock icon, plain title) + one locked button per feature
+-- Settings: { Name, Icon, Features = {"Feature A", ...}, Window = window (optional, for Warn) }
+function Starlight:PremiumGroup(tab, Settings, builder)
+	Settings = Settings or {}
+	if Starlight:IsPremium() then
+		tab:CreateSection({ Name = Settings.Name, Icon = Settings.Icon })
+		if builder then builder(tab) end
+		return true
+	end
+	tab:CreateSection({ Name = Settings.Name, Icon = "lock" })
+	for _, feature in ipairs(Settings.Features or {}) do
+		tab:CreateButton({
+			Name = "🔒 " .. feature,
+			Description = "Locked. Tap to copy the unlock link.",
+			Callback = function()
+				if Starlight.Premium.Url ~= "" and type(setclipboard) == "function" then
+					pcall(setclipboard, Starlight.Premium.Url)
+				end
+				if Settings.Window and Settings.Window.Warn then
+					pcall(function()
+						Settings.Window:Warn("Premium only", feature .. " needs Premium. Link copied.", 6)
+					end)
+				end
+			end,
+		})
+	end
+	return false
+end
+
+--// ENDSECTION
+
 return Starlight
