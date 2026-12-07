@@ -1,6 +1,6 @@
 # Starlight — Optimization and Source Audit Notes
 
-This file summarizes the edits made to the supplied Roblox Luau UI library. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
+This file summarizes the edits made to the supplied Roblox Luau UI library. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
 
 ## Changes applied to `Source.lua`
 
@@ -94,21 +94,26 @@ This file summarizes the edits made to the supplied Roblox Luau UI library. The 
 
 ## Changes applied to `Modules/Acrylic/src/AcrylicBlur.luau`
 
-### 12. Align the Acrylic feature gate and handle disabled Acrylic
+### 12. Acrylic feature gate and disabled-state handling (NOT applied in this archive)
 
-**Original issue:** The original early-return condition was inverted relative to the intended feature flag logic and could reference an undeclared `isStudio` variable. If the feature was disabled, the component could still continue and later dereference a missing model.
+**Original issue:** The early-return condition in `AcrylicBlur.luau` did not match the gate in the other Acrylic files, and it referenced an undeclared `isStudio`. If the feature was disabled, the component could continue and later dereference a missing model.
 
-**Change:** The source now uses local `RunService`/`Workspace` references and an explicit `enabled` flag consistent with the bundled Acrylic gate. In disabled mode it returns `nil, nil`; component methods check whether the model exists before trying to update it.
+**Status:** The archive still contains the original code. Nothing listed in the original plan was applied to this file:
 
-**Result:** Avoids creating or dereferencing the Acrylic model when the effect is disabled. Studio enables the feature gate.
+- The gate is still `if (getgenv and (...) or isStudio) then return end`. This returns when the gate is **true**. `init.luau` and `CreateAcrylic.luau` use `if not (...) then return end`, which returns when the gate is **false**. The two forms are opposite, so Acrylic blur is disabled exactly when the other modules enable Acrylic.
+- `isStudio` is still read without being declared in `AcrylicBlur.luau`. It resolves to a global lookup, not a local.
+- There is no `enabled` flag, no `nil, nil` return, and no `RunService` or `Workspace` local.
+- Component methods still update the model without checking that it exists.
 
-### 13. Add per-component connection cleanup
+**Next step:** Make the gate match `init.luau` (return when the gate is false), declare `isStudio` locally, return `nil, nil` when disabled, and guard each method that touches the model.
 
-**Original issue:** Absolute position/size and parent property listeners were registered through the Creator module's global signal list, making ownership and cleanup unclear. Component destruction did not explicitly remove all listeners or the Acrylic model.
+### 13. Per-component connection cleanup (NOT applied in this archive)
 
-**Change:** The Acrylic blur component now keeps its own connection list, disconnects those connections when its frame is destroyed, and destroys the associated model if it still exists.
+**Original issue:** Absolute position, size, and parent listeners were registered through the shared `Creator.AddSignal` list. Destroying a component did not remove them or the Acrylic model.
 
-**Result:** Better ownership of resources and fewer leaked listeners/models when the component is removed.
+**Status:** Not applied. `AcrylicBlur.luau` still registers its listeners with `Creator.AddSignal`. The component has no per-instance connection list and no `Destroy` method. The only cleanup is a `Destroying` handler on the model. That handler disconnects entries from a `cleanups` table that is declared as empty and never filled, so it does nothing.
+
+**Next step:** Store each connection the component creates in its own list, add a `Destroy` method that disconnects them and destroys the model, and fill the cleanup list as connections are made.
 
 ## Files intentionally not rewritten
 
@@ -122,20 +127,23 @@ The Acrylic source changes in `Modules/Acrylic/src/` will not automatically reac
 
 | Issue | Why it matters | Recommended next step |
 |---|---|---|
-| Some `CreateWindow` options are only listed in comments | Users may believe key system, automatic Discord join, or advertising prompt behavior exists | Remove stale settings from the template or implement them with clear security boundaries. |
-| `Notification` returns its notification instance only inside `task.spawn` | Callers cannot synchronously receive a notification handle | Create and return the notification object from the outer method or keep it explicitly fire-and-forget. |
+| `KeySystem`, `Discord` auto-join, and `InterfaceAdvertisingPrompts` appear only in the `CreateWindow` comment block and the bundled example; `Source.lua` never reads them | Users may believe a key system, automatic Discord join, or advertising prompts exist | Remove the stale options from the template or implement them with clear security boundaries. The documentation now lists them as not implemented. |
+| `Notification` does not return a handle; the notification is created inside `task.spawn` | Callers cannot update or dismiss a notification they created | Create the object synchronously and return it, or document the call as fire-and-forget. |
 | `PromptDialog` has its modal return commented out | Consumers cannot reliably retain a modal handle | Return a modal controller with `Close`/`Destroy` methods. |
-| Asynchronous element construction | `Instance` may not be ready immediately after a constructor returns | Build synchronously or expose `Ready` and `OnReady`. |
+| Asynchronous element construction | `Instance` may not be ready immediately after a constructor returns (groupboxes build in `task.spawn`) | Build synchronously or expose `Ready` and `OnReady`. |
 | Connections created directly throughout element methods | Destroying a control may leave active listeners or loops | Give each control a connection registry and disconnect it on `Destroy`. |
-| Camera references may become stale after `CurrentCamera` changes | Acrylic and positioning logic can keep observing the old camera | Listen for `Workspace:GetPropertyChangedSignal("CurrentCamera")` and rebind camera signals. |
+| Camera references may become stale after `CurrentCamera` changes | `Source.lua` captures `Camera` once at startup; Acrylic and positioning logic can keep observing the old camera | Listen for `Workspace:GetPropertyChangedSignal("CurrentCamera")` and rebind camera signals. |
 | Acrylic init and blur modules have multiple representations | Editing one source copy may not affect deployed bundle | Set up a reproducible build and a single versioned artifact pipeline. |
+| `AcrylicBlur.luau` gate is inverted relative to `init.luau` and `CreateAcrylic.luau` (see item 12) | Blur is disabled when the other Acrylic modules are enabled, so behavior differs between the two paths | Make the gate match `init.luau` and test in both Studio and an executor. |
 | Slider input validation is limited | Invalid/degenerate ranges can cause bad math or display state | Validate numeric bounds and increments before constructing the slider. |
 | Theme input is not schema-validated | Incomplete custom themes can assign nil or wrong types | Validate every group/key/value type before `SetTheme`. |
-| Config path names need centralized sanitation | Special path characters and traversal patterns can cause unexpected locations | Normalize and reject unsafe names in the file-system layer. |
-| Remote Acrylic source is compiled without hash/signature verification | A modified remote response executes as code | Pin the version and verify a trusted digest/signature before `loadstring`. |
+| Config path names are only partly sanitized | The prebuilt Create Config button strips `/` and `\\`, but `SaveConfig`, `LoadConfig`, and `ImportConfig` do not normalize names, so traversal patterns can cause unexpected locations | Normalize and reject unsafe names in the file-system layer. |
+| Remote Acrylic source is compiled without hash/signature verification | A modified remote response executes as code. Source is cached on disk after the first download, so a bad response persists until `StarlightAcrylicRefresh` is set | Pin the version and verify a trusted digest/signature before `loadstring`. |
 | Notification pruning should also own Acrylic cleanup | GUI/blur resources may survive notification removal | Destroy Acrylic objects and disconnect all related listeners when history entries are pruned. |
 
 ## Recommended test order
+
+Before testing, fix the Acrylic gate in `AcrylicBlur.luau` (item 12). The archive still has the original inverted condition.
 
 1. Test the `getgenv` guard in Studio and executor contexts.
 2. Test normal startup with interface model build `B5B9` and the matching Acrylic bundle.
