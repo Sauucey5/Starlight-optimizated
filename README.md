@@ -48,3 +48,33 @@ See [Documentation.md](Documentation.md) for every option, the config system, th
 This release has been checked by reading the code. It has not been runtime-tested in Studio or an executor. Some documented features are not implemented, and the Acrylic blur gate needs a fix. See `OPTIMIZATION_NOTES.md` for details.
 
 > Maybe Star The Repo?
+
+
+---
+
+## Credits & Attribution
+
+This repository is a modified and optimized fork of **Starlight Interface Suite**, originally developed by **Nebula Softworks**.
+
+### Original Project
+- **Creator:** [Nebula Softworks](https://github.com/Nebula-Softworks)
+- **Original Repository:** https://github.com/Nebula-Softworks/Starlight-Interface-Suite
+- **Official Website:** https://starlight.best
+- **Documentation:** https://docs.nebulasoftworks.xyz/starlight
+
+### Modifications
+- **Fork and optimization:** [Sauucey5](https://github.com/Sauucey5)
+- Optimization changes and modifications are documented in `OPTIMIZATION_NOTES.md` and `SOURCE_CHANGES.patch`.
+
+### Third-Party Credits
+The Acrylic module is based on the work of:
+- **0886** — Original acrylic module
+- **dawid-scripts** — Lua port
+- **7kayoh** — Lua port
+
+### License
+This project retains the original **Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)** license.
+
+https://creativecommons.org/licenses/by-nc/4.0/
+
+Modifications have been made to the original project. This repository is an independent fork and is not officially affiliated with or endorsed by Nebula Softworks.
