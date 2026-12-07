@@ -124,7 +124,8 @@ local ContentProvider = GetService("ContentProvider")
 local CoreGui = GetService("CoreGui")
 local InputManager
 
-if not getgenv().SecureMode then
+-- `getgenv` is executor-specific. Do not index it in ordinary Roblox/Studio environments.
+if getgenv and not getgenv().SecureMode then
 	InputManager = GetService("VirtualInputManager")
 end
 
@@ -1039,39 +1040,48 @@ local ClassInterfacer = {
 }
 
 local ConfigMethods = {
+	-- Persist only explicit state fields; Values also carries callbacks and UI metadata.
 	Save = function(Idx, Data, Type)
-		if Type == "ColorPicker" then
-			local appendedData = {}
-			for i, v in pairs(Data) do
-				if i == "CurrentValue" then
-					appendedData[i] = Color.Unpack(v)
-				else
-					appendedData[i] = v
+		local savedData = {}
+		for _, key in ipairs(ClassInterfacer[Type] or {}) do
+			local value = Data and Data[key]
+			if value ~= nil then
+				if Type == "ColorPicker" and key == "CurrentValue" and typeof(value) == "Color3" then
+					value = Color.Unpack(value)
 				end
+				savedData[key] = value
 			end
-			return {
-				type = Type,
-				idx = Idx,
-				data = appendedData,
-			}
-		else
-			return {
-				type = Type,
-				idx = Idx,
-				data = Data,
-			}
 		end
+		return { type = Type, idx = Idx, data = savedData }
 	end,
-	Load = function(Idx, Data, Path)
-		if GetNestedValue(Starlight.Window.TabSections, Idx) then
-			if GetNestedValue(Starlight.Window.TabSections, Idx) then
-				for key, value in pairs(Data) do
-					if table.find(ClassInterfacer[GetNestedValue(Starlight.Window.TabSections, Idx).Class], key) then
-						GetNestedValue(Starlight.Window.TabSections, Idx):Set({ [key] = value })
-					end
+	Load = function(Idx, Data)
+		if type(Idx) ~= "string" or type(Data) ~= "table" then
+			return false, "Invalid config entry path or data."
+		end
+		local target = GetNestedValue(Starlight.Window.TabSections, Idx)
+		if type(target) ~= "table" or type(target.Set) ~= "function" then
+			return false, "Config target was not found or cannot be updated."
+		end
+
+		local allowedFields = ClassInterfacer[target.Class]
+		if type(allowedFields) ~= "table" then
+			return false, "Unsupported config element class: " .. tostring(target.Class)
+		end
+
+		local settings = {}
+		for _, key in ipairs(allowedFields) do
+			local value = Data and Data[key]
+			if value ~= nil then
+				if target.Class == "ColorPicker" and key == "CurrentValue" and type(value) == "table" then
+					value = Color.Pack(value)
 				end
+				settings[key] = value
 			end
 		end
+		if next(settings) ~= nil then
+			target:Set(settings)
+		end
+		return true
 	end,
 	UpdateOld = function(oldPath, newPath)
 		local list = listfiles(oldPath) or {}
@@ -4082,12 +4092,13 @@ function Starlight:CreateWindow(WindowSettings)
 				end
 
 				ActionInput.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
-					if Action.MaxCharacters < 0 then
-						if (#ActionInput.PART_Input.Text - 1) == Action.MaxCharacters then
-							ActionInput.PART_Input.Text = ActionInput.PART_Input.Text:sub(1, Action.MaxCharacters)
-						end
+					local maxCharacters = tonumber(Action.MaxCharacters)
+					local inputText = ActionInput.PART_Input.Text
+					if maxCharacters and maxCharacters >= 0 and #inputText > maxCharacters then
+						inputText = inputText:sub(1, maxCharacters)
+						ActionInput.PART_Input.Text = inputText
 					end
-					Action.CurrentValue = ActionInput.PART_Input.Text
+					Action.CurrentValue = inputText
 				end)
 
 				ActionInput.PART_Input.PlaceholderText = Action.PlaceholderText or ""
@@ -4562,10 +4573,22 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 		--// SUBSECTION : User Methods
 
 		function TabSection:Set(NewName)
+			if type(NewName) ~= "string" or NewName == "" then
+				return false, "Tab section name must be a non-empty string."
+			end
+			local oldName = Name
+			local existing = Starlight.Window.TabSections[NewName]
+			if existing and existing ~= TabSection then
+				return false, "A tab section with that name already exists."
+			end
+			if oldName ~= NewName and Starlight.Window.TabSections[oldName] == TabSection then
+				Starlight.Window.TabSections[oldName] = nil
+			end
 			Name = NewName
 			TabSection.Instance.Header.Text = Name
 			TabSection.Instance.Name = "TAB_SECTION_" .. Name
 			Starlight.Window.TabSections[Name] = TabSection
+			return true
 		end
 
 		function TabSection:Destroy()
@@ -5074,6 +5097,13 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 				]]
 
 				function Groupbox:Set(NewGroupboxSettings)
+					-- Accept partial updates and retain the previous settings. GroupboxSettings
+					-- is also used below to identify the layout of the old instance.
+					for key, value in pairs(GroupboxSettings) do
+						if NewGroupboxSettings[key] == nil then
+							NewGroupboxSettings[key] = value
+						end
+					end
 					local oldInstance = Groupbox.Instance
 
 					if NewGroupboxSettings.Style == 1 then
@@ -5111,6 +5141,8 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					Groupbox.Instance.Name = "GROUPBOX_" .. GroupIndex
 					Groupbox.Instance.Parent = Tab.Instances.Page["Column_" .. NewGroupboxSettings.Column]
 
+					GroupboxSettings = NewGroupboxSettings
+					Groupbox.Values = NewGroupboxSettings
 					Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Values =
 						NewGroupboxSettings
 				end
@@ -7311,20 +7343,15 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						end
 
 						Element.Instance.PART_Backdrop.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
-							if Element.Values.MaxCharacters < 0 then
-								if
-									(#Element.Instance.PART_Backdrop.PART_Input.Text - 1)
-									== Element.Values.MaxCharacters
-								then
-									Element.Instance.PART_Backdrop.PART_Input.Text =
-										Element.Instance.PART_Backdrop.PART_Input.Text:sub(
-											1,
-											Element.Values.MaxCharacters
-										)
-								end
+							local maxCharacters = tonumber(Element.Values.MaxCharacters)
+							local inputText = Element.Instance.PART_Backdrop.PART_Input.Text
+							if maxCharacters and maxCharacters >= 0 and #inputText > maxCharacters then
+								inputText = inputText:sub(1, maxCharacters)
+								Element.Instance.PART_Backdrop.PART_Input.Text = inputText
 							end
 
-							Element.Values.CurrentValue = Element.Instance.PART_Backdrop.PART_Input.Text
+							Element.Values.CurrentValue = inputText
+
 							if not Element.Values.Enter then
 								local Success, Response = pcall(function()
 									Element.Values.Callback(Element.Values.CurrentValue)
@@ -10676,8 +10703,9 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 							Starlight:Notification({
 								Title = "Configuration Error",
 								Icon = 6031071057,
-								Content = "Unable to save config, return error: " .. returned,
+								Content = "Unable to save config, return error: " .. tostring(returned),
 							})
+							return
 						end
 
 						Starlight:Notification({
@@ -11340,7 +11368,11 @@ function Starlight.FileSystem:SerializeConfig()
 
 								table.insert(
 									data.objects,
-									ConfigMethods.Save(`{fullidx}.NestedElements.{nestedidx}`, nestedobject.Values)
+									ConfigMethods.Save(
+						`{fullidx}.NestedElements.{nestedidx}`,
+						nestedobject.Values,
+						nestedobject.Class
+					)
 								)
 							end
 						end
@@ -11367,15 +11399,29 @@ function Starlight.FileSystem:ApplyConfig(json)
 		return false, "Unable to decode JSON data."
 	end
 
-	for _, object in next, decoded.objects do
-		task.spawn(function()
-			local ok, err = pcall(ConfigMethods.Load, object.idx, object.data)
-			if not ok then
-				warn(`Starlight | failed to load config entry {tostring(object.idx)}: {tostring(err)}`)
-			end
-		end)
+	-- Apply array entries in saved order rather than spawning one task per control.
+	-- Callback order is deterministic, but callbacks may still run before all values are restored.
+	local failedEntries = 0
+	for index, object in ipairs(decoded.objects) do
+		if type(object) ~= "table" or type(object.idx) ~= "string" or type(object.data) ~= "table" then
+			failedEntries += 1
+			warn(`Starlight | skipped malformed config entry at index {index}`)
+			continue
+		end
+
+		local ok, applied, err = pcall(ConfigMethods.Load, object.idx, object.data)
+		if not ok then
+			failedEntries += 1
+			warn(`Starlight | failed to load config entry {object.idx}: {tostring(applied)}`)
+		elseif applied == false then
+			failedEntries += 1
+			warn(`Starlight | skipped config entry {object.idx}: {tostring(err)}`)
+		end
 	end
 
+	if failedEntries > 0 then
+		return false, `{failedEntries} config entr{failedEntries == 1 and "y" or "ies"} could not be applied.`
+	end
 	return true
 end
 
@@ -11395,7 +11441,10 @@ function Starlight.FileSystem:SaveConfig(file, path)
 		return false, encoded
 	end
 
-	writefile(fullPath, encoded)
+	local wrote, writeError = pcall(writefile, fullPath, encoded)
+	if not wrote then
+		return false, tostring(writeError)
+	end
 	return true
 end
 
@@ -11412,8 +11461,15 @@ function Starlight.FileSystem:LoadConfig(file, path)
 	if not isfile(fullPath) then
 		return false, "Invalid file."
 	end
+	if type(readfile) ~= "function" then
+		return false, "Read function unavailable."
+	end
 
-	return Starlight.FileSystem:ApplyConfig(readfile(fullPath))
+	local readOk, json = pcall(readfile, fullPath)
+	if not readOk then
+		return false, tostring(json)
+	end
+	return Starlight.FileSystem:ApplyConfig(json)
 end
 
 -- Copies the current config to the clipboard (when the executor supports setclipboard) and returns it.
@@ -11455,8 +11511,16 @@ function Starlight.FileSystem:EnableAutosave(file, path, interval)
 			end
 			local ok, encoded = Starlight.FileSystem:SerializeConfig()
 			if ok and encoded ~= lastSaved then
-				lastSaved = encoded
-				pcall(writefile, `{path}{file}{Starlight.FileSystem.FileExtension}`, encoded)
+				local wrote, writeError = pcall(
+					writefile,
+					`{path}{file}{Starlight.FileSystem.FileExtension}`,
+					encoded
+				)
+				if wrote then
+					lastSaved = encoded
+				else
+					warn(`Starlight | autosave failed: {tostring(writeError)}`)
+				end
 			end
 		end
 	end)
@@ -11981,35 +12045,55 @@ function Starlight:IsPremium()
 	return Starlight.Premium.Active == true
 end
 
--- One feature list, two outcomes:
---   premium user -> section + builder(tab) runs, real controls appear
---   free user    -> section (lock icon, plain title) + one locked button per feature
--- Settings: { Name, Icon, Features = {"Feature A", ...}, Window = window (optional, for Warn) }
+-- Creates a premium feature group using the current Tab -> Groupbox API.
+-- Settings: { Name, Icon, Column, Style, Index, Features = {"Feature A", ...} }
+-- The builder receives the created Groupbox (and the owning Tab as its second argument).
+-- This is only a client-side presentation helper, not authorization.
 function Starlight:PremiumGroup(tab, Settings, builder)
 	Settings = Settings or {}
+	if type(Settings) ~= "table" then
+		return false, "PremiumGroup settings must be a table."
+	end
+	if type(tab) ~= "table" or type(tab.CreateGroupbox) ~= "function" then
+		return false, "PremiumGroup expects a Starlight Tab."
+	end
+
+	local group = tab:CreateGroupbox({
+		Name = Settings.Name or "Premium",
+		Icon = Settings.Icon,
+		Column = Settings.Column or 1,
+		Style = Settings.Style or 1,
+	}, Settings.Index or "__premium_group")
+
 	if Starlight:IsPremium() then
-		tab:CreateSection({ Name = Settings.Name, Icon = Settings.Icon })
-		if builder then builder(tab) end
-		return true
+		if type(builder) == "function" then
+			local ok, err = pcall(builder, group, tab)
+			if not ok then
+				warn(`Starlight | premium group builder failed: {tostring(err)}`)
+				return false, group, err
+			end
+		end
+		return true, group
 	end
-	tab:CreateSection({ Name = Settings.Name, Icon = "lock" })
-	for _, feature in ipairs(Settings.Features or {}) do
-		tab:CreateButton({
-			Name = "🔒 " .. feature,
-			Description = "Locked. Tap to copy the unlock link.",
+
+	for index, feature in ipairs(Settings.Features or {}) do
+		group:CreateButton({
+			Name = "🔒 " .. tostring(feature),
+			Tooltip = "Premium only. Click to copy the unlock link.",
 			Callback = function()
+				local copied = false
 				if Starlight.Premium.Url ~= "" and type(setclipboard) == "function" then
-					pcall(setclipboard, Starlight.Premium.Url)
+					copied = pcall(setclipboard, Starlight.Premium.Url)
 				end
-				if Settings.Window and Settings.Window.Warn then
-					pcall(function()
-						Settings.Window:Warn("Premium only", feature .. " needs Premium. Link copied.", 6)
-					end)
-				end
+				Starlight:Notification({
+					Title = "Premium only",
+					Content = tostring(feature) .. (copied and " — unlock link copied." or " — set a valid unlock link to continue."),
+					Duration = 5,
+				})
 			end,
-		})
+		}, "premium_feature_" .. tostring(index))
 	end
-	return false
+	return false, group
 end
 
 --// ENDSECTION

@@ -1,0 +1,694 @@
+--- a/Source.lua
++++ b/Source.lua
+@@ -124,7 +124,8 @@
+ local CoreGui = GetService("CoreGui")
+ local InputManager
+ 
+-if not getgenv().SecureMode then
++-- `getgenv` is executor-specific. Do not index it in ordinary Roblox/Studio environments.
++if getgenv and not getgenv().SecureMode then
+ 	InputManager = GetService("VirtualInputManager")
+ end
+ 
+@@ -1039,39 +1040,48 @@
+ }
+ 
+ local ConfigMethods = {
++	-- Persist only explicit state fields; Values also carries callbacks and UI metadata.
+ 	Save = function(Idx, Data, Type)
+-		if Type == "ColorPicker" then
+-			local appendedData = {}
+-			for i, v in pairs(Data) do
+-				if i == "CurrentValue" then
+-					appendedData[i] = Color.Unpack(v)
+-				else
+-					appendedData[i] = v
++		local savedData = {}
++		for _, key in ipairs(ClassInterfacer[Type] or {}) do
++			local value = Data and Data[key]
++			if value ~= nil then
++				if Type == "ColorPicker" and key == "CurrentValue" and typeof(value) == "Color3" then
++					value = Color.Unpack(value)
+ 				end
++				savedData[key] = value
+ 			end
+-			return {
+-				type = Type,
+-				idx = Idx,
+-				data = appendedData,
+-			}
+-		else
+-			return {
+-				type = Type,
+-				idx = Idx,
+-				data = Data,
+-			}
+ 		end
++		return { type = Type, idx = Idx, data = savedData }
+ 	end,
+-	Load = function(Idx, Data, Path)
+-		if GetNestedValue(Starlight.Window.TabSections, Idx) then
+-			if GetNestedValue(Starlight.Window.TabSections, Idx) then
+-				for key, value in pairs(Data) do
+-					if table.find(ClassInterfacer[GetNestedValue(Starlight.Window.TabSections, Idx).Class], key) then
+-						GetNestedValue(Starlight.Window.TabSections, Idx):Set({ [key] = value })
+-					end
++	Load = function(Idx, Data)
++		if type(Idx) ~= "string" or type(Data) ~= "table" then
++			return false, "Invalid config entry path or data."
++		end
++		local target = GetNestedValue(Starlight.Window.TabSections, Idx)
++		if type(target) ~= "table" or type(target.Set) ~= "function" then
++			return false, "Config target was not found or cannot be updated."
++		end
++
++		local allowedFields = ClassInterfacer[target.Class]
++		if type(allowedFields) ~= "table" then
++			return false, "Unsupported config element class: " .. tostring(target.Class)
++		end
++
++		local settings = {}
++		for _, key in ipairs(allowedFields) do
++			local value = Data and Data[key]
++			if value ~= nil then
++				if target.Class == "ColorPicker" and key == "CurrentValue" and type(value) == "table" then
++					value = Color.Pack(value)
+ 				end
++				settings[key] = value
+ 			end
+ 		end
++		if next(settings) ~= nil then
++			target:Set(settings)
++		end
++		return true
+ 	end,
+ 	UpdateOld = function(oldPath, newPath)
+ 		local list = listfiles(oldPath) or {}
+@@ -4082,12 +4092,13 @@
+ 				end
+ 
+ 				ActionInput.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
+-					if Action.MaxCharacters < 0 then
+-						if (#ActionInput.PART_Input.Text - 1) == Action.MaxCharacters then
+-							ActionInput.PART_Input.Text = ActionInput.PART_Input.Text:sub(1, Action.MaxCharacters)
+-						end
++					local maxCharacters = tonumber(Action.MaxCharacters)
++					local inputText = ActionInput.PART_Input.Text
++					if maxCharacters and maxCharacters >= 0 and #inputText > maxCharacters then
++						inputText = inputText:sub(1, maxCharacters)
++						ActionInput.PART_Input.Text = inputText
+ 					end
+-					Action.CurrentValue = ActionInput.PART_Input.Text
++					Action.CurrentValue = inputText
+ 				end)
+ 
+ 				ActionInput.PART_Input.PlaceholderText = Action.PlaceholderText or ""
+@@ -4562,10 +4573,22 @@
+ 		--// SUBSECTION : User Methods
+ 
+ 		function TabSection:Set(NewName)
++			if type(NewName) ~= "string" or NewName == "" then
++				return false, "Tab section name must be a non-empty string."
++			end
++			local oldName = Name
++			local existing = Starlight.Window.TabSections[NewName]
++			if existing and existing ~= TabSection then
++				return false, "A tab section with that name already exists."
++			end
++			if oldName ~= NewName and Starlight.Window.TabSections[oldName] == TabSection then
++				Starlight.Window.TabSections[oldName] = nil
++			end
+ 			Name = NewName
+ 			TabSection.Instance.Header.Text = Name
+ 			TabSection.Instance.Name = "TAB_SECTION_" .. Name
+ 			Starlight.Window.TabSections[Name] = TabSection
++			return true
+ 		end
+ 
+ 		function TabSection:Destroy()
+@@ -5074,6 +5097,13 @@
+ 				]]
+ 
+ 				function Groupbox:Set(NewGroupboxSettings)
++					-- Accept partial updates and retain the previous settings. GroupboxSettings
++					-- is also used below to identify the layout of the old instance.
++					for key, value in pairs(GroupboxSettings) do
++						if NewGroupboxSettings[key] == nil then
++							NewGroupboxSettings[key] = value
++						end
++					end
+ 					local oldInstance = Groupbox.Instance
+ 
+ 					if NewGroupboxSettings.Style == 1 then
+@@ -5111,6 +5141,8 @@
+ 					Groupbox.Instance.Name = "GROUPBOX_" .. GroupIndex
+ 					Groupbox.Instance.Parent = Tab.Instances.Page["Column_" .. NewGroupboxSettings.Column]
+ 
++					GroupboxSettings = NewGroupboxSettings
++					Groupbox.Values = NewGroupboxSettings
+ 					Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Values =
+ 						NewGroupboxSettings
+ 				end
+@@ -7311,20 +7343,15 @@
+ 						end
+ 
+ 						Element.Instance.PART_Backdrop.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
+-							if Element.Values.MaxCharacters < 0 then
+-								if
+-									(#Element.Instance.PART_Backdrop.PART_Input.Text - 1)
+-									== Element.Values.MaxCharacters
+-								then
+-									Element.Instance.PART_Backdrop.PART_Input.Text =
+-										Element.Instance.PART_Backdrop.PART_Input.Text:sub(
+-											1,
+-											Element.Values.MaxCharacters
+-										)
+-								end
++							local maxCharacters = tonumber(Element.Values.MaxCharacters)
++							local inputText = Element.Instance.PART_Backdrop.PART_Input.Text
++							if maxCharacters and maxCharacters >= 0 and #inputText > maxCharacters then
++								inputText = inputText:sub(1, maxCharacters)
++								Element.Instance.PART_Backdrop.PART_Input.Text = inputText
+ 							end
+ 
+-							Element.Values.CurrentValue = Element.Instance.PART_Backdrop.PART_Input.Text
++							Element.Values.CurrentValue = inputText
++
+ 							if not Element.Values.Enter then
+ 								local Success, Response = pcall(function()
+ 									Element.Values.Callback(Element.Values.CurrentValue)
+@@ -10676,8 +10703,9 @@
+ 							Starlight:Notification({
+ 								Title = "Configuration Error",
+ 								Icon = 6031071057,
+-								Content = "Unable to save config, return error: " .. returned,
++								Content = "Unable to save config, return error: " .. tostring(returned),
+ 							})
++							return
+ 						end
+ 
+ 						Starlight:Notification({
+@@ -11340,7 +11368,11 @@
+ 
+ 								table.insert(
+ 									data.objects,
+-									ConfigMethods.Save(`{fullidx}.NestedElements.{nestedidx}`, nestedobject.Values)
++									ConfigMethods.Save(
++						`{fullidx}.NestedElements.{nestedidx}`,
++						nestedobject.Values,
++						nestedobject.Class
++					)
+ 								)
+ 							end
+ 						end
+@@ -11367,15 +11399,29 @@
+ 		return false, "Unable to decode JSON data."
+ 	end
+ 
+-	for _, object in next, decoded.objects do
+-		task.spawn(function()
+-			local ok, err = pcall(ConfigMethods.Load, object.idx, object.data)
+-			if not ok then
+-				warn(`Starlight | failed to load config entry {tostring(object.idx)}: {tostring(err)}`)
+-			end
+-		end)
++	-- Apply array entries in saved order rather than spawning one task per control.
++	-- Callback order is deterministic, but callbacks may still run before all values are restored.
++	local failedEntries = 0
++	for index, object in ipairs(decoded.objects) do
++		if type(object) ~= "table" or type(object.idx) ~= "string" or type(object.data) ~= "table" then
++			failedEntries += 1
++			warn(`Starlight | skipped malformed config entry at index {index}`)
++			continue
++		end
++
++		local ok, applied, err = pcall(ConfigMethods.Load, object.idx, object.data)
++		if not ok then
++			failedEntries += 1
++			warn(`Starlight | failed to load config entry {object.idx}: {tostring(applied)}`)
++		elseif applied == false then
++			failedEntries += 1
++			warn(`Starlight | skipped config entry {object.idx}: {tostring(err)}`)
++		end
+ 	end
+ 
++	if failedEntries > 0 then
++		return false, `{failedEntries} config entr{failedEntries == 1 and "y" or "ies"} could not be applied.`
++	end
+ 	return true
+ end
+ 
+@@ -11395,7 +11441,10 @@
+ 		return false, encoded
+ 	end
+ 
+-	writefile(fullPath, encoded)
++	local wrote, writeError = pcall(writefile, fullPath, encoded)
++	if not wrote then
++		return false, tostring(writeError)
++	end
+ 	return true
+ end
+ 
+@@ -11412,8 +11461,15 @@
+ 	if not isfile(fullPath) then
+ 		return false, "Invalid file."
+ 	end
++	if type(readfile) ~= "function" then
++		return false, "Read function unavailable."
++	end
+ 
+-	return Starlight.FileSystem:ApplyConfig(readfile(fullPath))
++	local readOk, json = pcall(readfile, fullPath)
++	if not readOk then
++		return false, tostring(json)
++	end
++	return Starlight.FileSystem:ApplyConfig(json)
+ end
+ 
+ -- Copies the current config to the clipboard (when the executor supports setclipboard) and returns it.
+@@ -11455,8 +11511,16 @@
+ 			end
+ 			local ok, encoded = Starlight.FileSystem:SerializeConfig()
+ 			if ok and encoded ~= lastSaved then
+-				lastSaved = encoded
+-				pcall(writefile, `{path}{file}{Starlight.FileSystem.FileExtension}`, encoded)
++				local wrote, writeError = pcall(
++					writefile,
++					`{path}{file}{Starlight.FileSystem.FileExtension}`,
++					encoded
++				)
++				if wrote then
++					lastSaved = encoded
++				else
++					warn(`Starlight | autosave failed: {tostring(writeError)}`)
++				end
+ 			end
+ 		end
+ 	end)
+@@ -11981,35 +12045,55 @@
+ 	return Starlight.Premium.Active == true
+ end
+ 
+--- One feature list, two outcomes:
+---   premium user -> section + builder(tab) runs, real controls appear
+---   free user    -> section (lock icon, plain title) + one locked button per feature
+--- Settings: { Name, Icon, Features = {"Feature A", ...}, Window = window (optional, for Warn) }
++-- Creates a premium feature group using the current Tab -> Groupbox API.
++-- Settings: { Name, Icon, Column, Style, Index, Features = {"Feature A", ...} }
++-- The builder receives the created Groupbox (and the owning Tab as its second argument).
++-- This is only a client-side presentation helper, not authorization.
+ function Starlight:PremiumGroup(tab, Settings, builder)
+ 	Settings = Settings or {}
++	if type(Settings) ~= "table" then
++		return false, "PremiumGroup settings must be a table."
++	end
++	if type(tab) ~= "table" or type(tab.CreateGroupbox) ~= "function" then
++		return false, "PremiumGroup expects a Starlight Tab."
++	end
++
++	local group = tab:CreateGroupbox({
++		Name = Settings.Name or "Premium",
++		Icon = Settings.Icon,
++		Column = Settings.Column or 1,
++		Style = Settings.Style or 1,
++	}, Settings.Index or "__premium_group")
++
+ 	if Starlight:IsPremium() then
+-		tab:CreateSection({ Name = Settings.Name, Icon = Settings.Icon })
+-		if builder then builder(tab) end
+-		return true
++		if type(builder) == "function" then
++			local ok, err = pcall(builder, group, tab)
++			if not ok then
++				warn(`Starlight | premium group builder failed: {tostring(err)}`)
++				return false, group, err
++			end
++		end
++		return true, group
+ 	end
+-	tab:CreateSection({ Name = Settings.Name, Icon = "lock" })
+-	for _, feature in ipairs(Settings.Features or {}) do
+-		tab:CreateButton({
+-			Name = "🔒 " .. feature,
+-			Description = "Locked. Tap to copy the unlock link.",
++
++	for index, feature in ipairs(Settings.Features or {}) do
++		group:CreateButton({
++			Name = "🔒 " .. tostring(feature),
++			Tooltip = "Premium only. Click to copy the unlock link.",
+ 			Callback = function()
++				local copied = false
+ 				if Starlight.Premium.Url ~= "" and type(setclipboard) == "function" then
+-					pcall(setclipboard, Starlight.Premium.Url)
+-				end
+-				if Settings.Window and Settings.Window.Warn then
+-					pcall(function()
+-						Settings.Window:Warn("Premium only", feature .. " needs Premium. Link copied.", 6)
+-					end)
++					copied = pcall(setclipboard, Starlight.Premium.Url)
+ 				end
++				Starlight:Notification({
++					Title = "Premium only",
++					Content = tostring(feature) .. (copied and " — unlock link copied." or " — set a valid unlock link to continue."),
++					Duration = 5,
++				})
+ 			end,
+-		})
++		}, "premium_feature_" .. tostring(index))
+ 	end
+-	return false
++	return false, group
+ end
+ 
+ --// ENDSECTION
+--- a/Modules/Acrylic/src/AcrylicBlur.luau
++++ b/Modules/Acrylic/src/AcrylicBlur.luau
+@@ -1,124 +1,167 @@
+-local Creator = require(script.Parent.Creator)
+-local createAcrylic = require(script.Parent.CreateAcrylic)
+-local viewportPointToWorld, getOffset = unpack(require(script.Parent.Utils))
+-
+-local BlurFolder = game:GetService("Workspace").CurrentCamera:FindFirstChild("Starlight Blur Elements") and game:GetService("Workspace").CurrentCamera["Starlight Blur Elements"] or Instance.new("Folder", game:GetService("Workspace").CurrentCamera)
+-BlurFolder.Name = "Starlight Blur Elements"
+-
+-local function createAcrylicBlur(distance)
+-	
+-	if (getgenv and ((getgenv().NoAnticheat == nil and true or getgenv().NoAnticheat) or not getgenv().SecureMode) or isStudio) then return end
+-	local cleanups = {}
+-
+-	distance = distance or 0.001
+-	local positions = {
+-		topLeft = Vector2.new(),
+-		topRight = Vector2.new(),
+-		bottomRight = Vector2.new(),
+-	}
+-	local model = createAcrylic()
+-	local mesh = model:FindFirstChildWhichIsA("SpecialMesh")
+-
+-	model.Parent = BlurFolder
+-
+-	local function updatePositions(size, position)
+-		positions.topLeft = position
+-		positions.topRight = position + Vector2.new(size.X, 0)
+-		positions.bottomRight = position + size
+-	end
+-
+-	local function render()
+-		local camera = game:GetService("Workspace").CurrentCamera
+-		local cameraTransform = if camera then camera.CFrame else CFrame.identity
+-
+-		local topLeft = positions.topLeft
+-		local topRight = positions.topRight
+-		local bottomRight = positions.bottomRight
+-
+-		local topLeft3D = viewportPointToWorld(topLeft, distance)
+-		local topRight3D = viewportPointToWorld(topRight, distance)
+-		local bottomRight3D = viewportPointToWorld(bottomRight, distance)
+-
+-		local width = (topRight3D - topLeft3D).Magnitude
+-		local height = (topRight3D - bottomRight3D).Magnitude
+-
+-		model.CFrame =
+-			CFrame.fromMatrix((topLeft3D + bottomRight3D) / 2, cameraTransform.XVector, cameraTransform.YVector, cameraTransform.ZVector)
+-
+-		if mesh then
+-			mesh.Scale = Vector3.new(width, height, 0)
+-		end
+-	end
+-
+-	local function onChange(rbx)
+-		local offset = getOffset()
+-		local size = rbx.AbsoluteSize - Vector2.new(offset, offset)
+-		local position = rbx.AbsolutePosition + Vector2.new(offset / 2, offset / 2)
+-
+-		updatePositions(size, position)
+-		task.spawn(render)
+-	end
+-
+-	local function renderOnChange()
+-		local camera = game:GetService("Workspace").CurrentCamera
+-		if not camera then
+-			return
+-		end
+-
+-		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("CFrame"):Connect(render)
+-		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(render)
+-		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("FieldOfView"):Connect(render)
+-		task.spawn(render)
+-	end
+-
+-	model.Destroying:Connect(function()
+-		for _, item in cleanups do
+-			pcall(function()
+-				item:Disconnect()
+-			end)
+-		end
+-	end)
+-
+-	renderOnChange()
+-
+-	return onChange, model
+-end
+-
+-return function(distance)
+-	local Blur = {}
+-	local onChange, model = createAcrylicBlur(distance)
+-
+-	local comp = Creator.New("Frame", {
+-		BackgroundTransparency = 1,
+-		Size = UDim2.fromScale(1, 1),
+-	})
+-
+-	Creator.AddSignal(comp:GetPropertyChangedSignal("AbsolutePosition"), function()
+-		pcall(onChange, comp)
+-	end)
+-
+-	Creator.AddSignal(comp:GetPropertyChangedSignal("AbsoluteSize"), function()
+-		pcall(onChange, comp)
+-	end)
+-
+-	Blur.AddParent = function(Parent)
+-		Creator.AddSignal(Parent:GetPropertyChangedSignal("Visible"), function()
+-			Blur.SetVisibility(Parent.Visible)
+-		end)
+-		model.Color = Parent.BackgroundColor3
+-		Creator.AddSignal(Parent:GetPropertyChangedSignal("BackgroundColor3"), function()
+-			model.Color = Parent.BackgroundColor3
+-		end)
+-	end
+-
+-	Blur.SetVisibility = function(Value)
+-		pcall(function()
+-			model.Transparency = Value and 0.98 or 1
+-		end)
+-	end
+-
+-	Blur.Frame = comp
+-	Blur.Model = model
+-
+-	return Blur
+-end
++local Creator = require(script.Parent.Creator)
++local createAcrylic = require(script.Parent.CreateAcrylic)
++local viewportPointToWorld, getOffset = unpack(require(script.Parent.Utils))
++
++local Workspace = game:GetService("Workspace")
++local RunService = game:GetService("RunService")
++local Camera = Workspace.CurrentCamera
++local BlurFolder = Camera:FindFirstChild("Starlight Blur Elements") or Instance.new("Folder")
++BlurFolder.Name = "Starlight Blur Elements"
++BlurFolder.Parent = Camera
++local isStudio = RunService:IsStudio()
++
++local function createAcrylicBlur(distance)
++	local enabled = false
++	if getgenv then
++		local env = getgenv()
++		enabled = env.NoAnticheat == nil or env.NoAnticheat == true
++		if env.SecureMode then
++			enabled = false
++		end
++	end
++	if isStudio then
++		enabled = true
++	end
++	if not enabled then
++		return nil, nil
++	end
++	local cleanups = {}
++
++	distance = distance or 0.001
++	local positions = {
++		topLeft = Vector2.new(),
++		topRight = Vector2.new(),
++		bottomRight = Vector2.new(),
++	}
++	local model = createAcrylic()
++	local mesh = model:FindFirstChildWhichIsA("SpecialMesh")
++
++	model.Parent = BlurFolder
++
++	local function updatePositions(size, position)
++		positions.topLeft = position
++		positions.topRight = position + Vector2.new(size.X, 0)
++		positions.bottomRight = position + size
++	end
++
++	local function render()
++		local camera = game:GetService("Workspace").CurrentCamera
++		local cameraTransform = if camera then camera.CFrame else CFrame.identity
++
++		local topLeft = positions.topLeft
++		local topRight = positions.topRight
++		local bottomRight = positions.bottomRight
++
++		local topLeft3D = viewportPointToWorld(topLeft, distance)
++		local topRight3D = viewportPointToWorld(topRight, distance)
++		local bottomRight3D = viewportPointToWorld(bottomRight, distance)
++
++		local width = (topRight3D - topLeft3D).Magnitude
++		local height = (topRight3D - bottomRight3D).Magnitude
++
++		model.CFrame =
++			CFrame.fromMatrix((topLeft3D + bottomRight3D) / 2, cameraTransform.XVector, cameraTransform.YVector, cameraTransform.ZVector)
++
++		if mesh then
++			mesh.Scale = Vector3.new(width, height, 0)
++		end
++	end
++
++	local function onChange(rbx)
++		local offset = getOffset()
++		local size = rbx.AbsoluteSize - Vector2.new(offset, offset)
++		local position = rbx.AbsolutePosition + Vector2.new(offset / 2, offset / 2)
++
++		updatePositions(size, position)
++		task.spawn(render)
++	end
++
++	local function renderOnChange()
++		local camera = game:GetService("Workspace").CurrentCamera
++		if not camera then
++			return
++		end
++
++		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("CFrame"):Connect(render)
++		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(render)
++		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("FieldOfView"):Connect(render)
++		task.spawn(render)
++	end
++
++	model.Destroying:Connect(function()
++		for _, item in cleanups do
++			pcall(function()
++				item:Disconnect()
++			end)
++		end
++	end)
++
++	renderOnChange()
++
++	return onChange, model
++end
++
++return function(distance)
++	local Blur = {}
++	local onChange, model = createAcrylicBlur(distance)
++	local connections = {}
++
++	local comp = Creator.New("Frame", {
++		BackgroundTransparency = 1,
++		Size = UDim2.fromScale(1, 1),
++	})
++
++	local function connect(signal, callback)
++		local connection = signal:Connect(callback)
++		table.insert(connections, connection)
++		return connection
++	end
++
++	connect(comp:GetPropertyChangedSignal("AbsolutePosition"), function()
++		if onChange then
++			pcall(onChange, comp)
++		end
++	end)
++
++	connect(comp:GetPropertyChangedSignal("AbsoluteSize"), function()
++		if onChange then
++			pcall(onChange, comp)
++		end
++	end)
++
++	Blur.AddParent = function(Parent)
++		if not model or not Parent then
++			return
++		end
++		connect(Parent:GetPropertyChangedSignal("Visible"), function()
++			Blur.SetVisibility(Parent.Visible)
++		end)
++		model.Color = Parent.BackgroundColor3
++		connect(Parent:GetPropertyChangedSignal("BackgroundColor3"), function()
++			if model and model.Parent then
++				model.Color = Parent.BackgroundColor3
++			end
++		end)
++	end
++
++	Blur.SetVisibility = function(Value)
++		pcall(function()
++			model.Transparency = Value and 0.98 or 1
++		end)
++	end
++
++	Blur.Frame = comp
++	Blur.Model = model
++
++	comp.Destroying:Connect(function()
++		for _, connection in ipairs(connections) do
++			connection:Disconnect()
++		end
++		table.clear(connections)
++		if model and model.Parent then
++			model:Destroy()
++		end
++	end)
++
++	return Blur
++end
+--- a/README.md
++++ b/README.md
+@@ -1,9 +1,24 @@
+-> [!IMPORTANT]  
+-> Our Discord Server Got Nuked Recently! If you were in it, please join back, we are sorry for the inconvenience caused.  
+-> Nuked by @skid_for_life on discord. Please spread this information!
+-
+-[![starlight](https://raw.githubusercontent.com/Nebula-Softworks/Documentation/refs/heads/master/docs/img/starlight/banner.png)](https://dsc.gg/nebulasoftworks)
+-
+-### [Documentation And Example](https://docs.nebulasoftworks.xyz/starlight)
+-[![starlight](https://raw.githubusercontent.com/Nebula-Softworks/Starlight-Interface-Suite/refs/heads/master/Starlight%20ad.png)](https://dsc.gg/nebulasoftworks)
+-> Maybe Star The Repo?
++# Starlight Interface Suite
++
++Starlight is a model-based Roblox Luau UI library by Nebula Softworks.
++
++- Source release: `Prerelease Beta 5.03Meow`
++- Expected interface model build: `B5B9`
++- Main source: [`Source.lua`](Source.lua)
++
++## Documentation
++
++Start with [`DEVELOPER_GUIDE.md`](DEVELOPER_GUIDE.md) for the architecture, environment requirements, full active API reference, configuration system, Acrylic module, implementation examples, and testing notes.
++
++See [`OPTIMIZATION_NOTES.md`](OPTIMIZATION_NOTES.md) for the source edits applied in this copy, issues identified but not changed, and the required runtime test plan.
++
++## Important packaging note
++
++The supplied ZIP does not contain the main `Starlight V2` interface model or the Studio dependencies `ReplicatedStorage.NebulaIcons` and `ReplicatedStorage.AcrylicBundled` expected by `Source.lua`. The Acrylic source, generated bundle, and deployed hosted module are separate artifacts. See the developer guide before attempting to run or modify this archive.
++
++## Project links
++
++- [Nebula Softworks Starlight repository](https://github.com/Nebula-Softworks/Starlight-Interface-Suite)
++- [Starlight documentation](https://docs.nebulasoftworks.xyz/starlight)
++
++See [`LICENSE`](LICENSE) and [`Modules/Acrylic/README.md`](Modules/Acrylic/README.md) for licensing and Acrylic attribution information.
