@@ -5585,206 +5585,271 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 
 
 				-- coded by justhey the goat
-				function Groupbox:CreateDropdown(ElementSettings)
-					
-					-[[
+				function Groupbox:CreateDropdown(ElementSettings, Index)
+
+					--[[
 					ElementSettings = {
 						Name = string,
-						Icon = number, **
-						ImageSource = string, **
 						Options = table, {string ...}
 						CurrentOption = table/string, {string ...} **
 						MultipleOptions = bool, **
-						Special = number, ** -- 0/nil for none, 1 for Player, 2 for Teams, more hopefully coming soon
-						
-						Callback = function(table)
+						Callback = function(string | table)  -- string for single select, table for multi select
 					}
+
+					Element:Set(NewSettings, NewIndex, ignoreCallback) accepts Options and/or CurrentOption.
+					Missing fields keep their current value.
 					]]
 
+					Index = Index or ElementSettings.Name
 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
-					ElementSettings.CurrentOption = ElementSettings.CurrentOption or ({ElementSettings.Options[1]})
 					ElementSettings.MultipleOptions = ElementSettings.MultipleOptions or false
 					ElementSettings.Special = ElementSettings.Special or 0
+					ElementSettings.Callback = ElementSettings.Callback or function() end
+
+					local function copyStrings(list)
+						local out = {}
+						for _, v in ipairs(list or {}) do
+							out[#out + 1] = tostring(v)
+						end
+						return out
+					end
+
+					local function listFrom(value)
+						local out = {}
+						if type(value) == "string" then
+							out[1] = value
+						elseif type(value) == "table" then
+							for _, v in ipairs(value) do
+								if type(v) == "string" then
+									out[#out + 1] = v
+								end
+							end
+						end
+						return out
+					end
+
+					local function sameList(a, b)
+						if #a ~= #b then
+							return false
+						end
+						for i = 1, #a do
+							if a[i] ~= b[i] then
+								return false
+							end
+						end
+						return true
+					end
+
+					ElementSettings.Options = copyStrings(ElementSettings.Options)
+					if ElementSettings.CurrentOption == nil then
+						ElementSettings.CurrentOption = { ElementSettings.Options[1] }
+					end
+
+					local function normalise(value)
+						local out = {}
+						for _, v in ipairs(listFrom(value)) do
+							if table.find(ElementSettings.Options, v) and not table.find(out, v) then
+								out[#out + 1] = v
+								if not ElementSettings.MultipleOptions then
+									break
+								end
+							end
+						end
+						return out
+					end
 
 					local Element = {
 						Values = ElementSettings,
+						Class = "Dropdown",
 						Instances = {},
-						State = false
+						State = false,
 					}
+
+					local PopupOverlay = mainWindow["Popup Overlay"]
 
 					Element.Instances.Element = GroupboxTemplateInstance.Dropdown_TEMPLATE:Clone()
 					Element.Instances.Element.Parent = Groupbox.ParentingItem
 					Element.Instances.Element.Visible = true
-
-					Element.Instances.Element.Name = "DROPDOWN_" .. ElementSettings.Name
+					Element.Instances.Element.Name = "DROPDOWN_" .. tostring(Index)
 					Element.Instances.Element.Header.Text = ElementSettings.Name
+					Element.Instance = Element.Instances.Element
 
-
-					Element.Instances.Popup = mainWindow["Popup Overlay"].Dropdown_TEMPLATE:Clone()
-					Element.Instances.Popup.Parent = mainWindow["Popup Overlay"]
+					Element.Instances.Popup = PopupOverlay.Dropdown_TEMPLATE:Clone()
+					Element.Instances.Popup.Parent = PopupOverlay
 					Element.Instances.Popup.Header.Text = ElementSettings.Name
+					local Popup = Element.Instances.Popup
 
+					local OptionFrames = {}
+					local OutsideConnection = nil
 
-					--// Interaction System \\--
-					Element.Instances.Element.Icon.MouseButton1Click:Connect(function()
-						mainWindow["Popup Overlay"].Visible = true
-						Element.Instances.Popup.Visible = true
-
-						UserInputService.InputBegan:Connect(function(i, g)
-							if g or i.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
-							local p, pos, size = i.Position, Element.Instances.Popup.AbsolutePosition, Element.Instances.Popup.AbsoluteSize
-							if not (p.X >= pos.X and p.X <= pos.X + size.X and p.Y >= pos.Y and p.Y <= pos.Y + size.Y) then
-								mainWindow["Popup Overlay"].Visible = false
-								Element.Instances.Popup.Visible = false
+					local function runCallback(...)
+						local Success, Response = pcall(ElementSettings.Callback, ...)
+						if not Success then
+							warn(`Starlight Interface Suite - Callback Error | {ElementSettings.Name} ({Index})`)
+							print(Response)
+							if WindowSettings.NotifyOnCallbackError then
+								Starlight:Notification({
+									Title = ElementSettings.Name .. " Callback Error",
+									Content = tostring(Response),
+									Icon = 129398364168201,
+								})
 							end
-						end)
-					end)
-
-					local function ActivateColorSingle(name)
-						for _, Option in pairs(Element.Instances.Popup.Content:GetChildren()) do
-							if Option.ClassName == "Frame" and not string.find(Option.Name, "Option_Template") then
-								Tween(Option, {BackgroundTransparency = 1})
-								Tween(Option.Header, {TextColor3 = Color3.fromRGB(100, 100, 100)})
-								Option.Header.Accent.Enabled = false
-								Option.Icon.Accent.Enabled = false
-							end
-						end
-
-
-						Tween(Element.Instances.Popup.Content[name], {BackgroundTransparency = 0.8})
-						Tween(Element.Instances.Popup.Content[name].Header, {TextColor3 = Color3.fromRGB(255,255,255)})
-						Element.Instances.Popup.Content[name].Header.Accent.Enabled = true
-						Element.Instances.Popup.Content[name].Icon.Accent.Enabled = true
-
-					end
-
-					local function CB(Sel, Func)
-						local Success, Response = pcall(function()
-							ElementSettings.Callback(Sel)
-						end)
-
-						if Success and Func then
-							Func()
 						end
 					end
 
-					local function Refresh()
-						for i,v in pairs(ElementSettings.Options) do
-							local Option = Element.Instances.Popup.Content.Option_TEMPLATE:Clone()
-							local OptionHover = false
+					local function paintOption(Frame, On)
+						Frame.Header.Accent.Enabled = On
+						Frame.Icon.Accent.Enabled = On
+						Tween(Frame, { BackgroundTransparency = On and 0.8 or 1 })
+						Tween(Frame.Header, { TextColor3 = On and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(100, 100, 100) })
+					end
 
-							Option.Header.Text = v
-							Option.Name = v
+					local function highlight()
+						for _, Item in ipairs(OptionFrames) do
+							paintOption(Item.Frame, table.find(ElementSettings.CurrentOption, Item.Value) ~= nil)
+						end
+					end
+
+					local function closePopup()
+						if OutsideConnection then
+							OutsideConnection:Disconnect()
+							OutsideConnection = nil
+						end
+						Popup.Visible = false
+						PopupOverlay.Visible = false
+					end
+
+					local function rebuild()
+						for _, Item in ipairs(OptionFrames) do
+							Item.Frame:Destroy()
+						end
+						table.clear(OptionFrames)
+
+						for _, Value in ipairs(ElementSettings.Options) do
+							local Option = Popup.Content.Option_TEMPLATE:Clone()
+							Option.Header.Text = Value
+							Option.Name = Value
 
 							Option.Interact.MouseButton1Click:Connect(function()
-								local Selected
+								local Current = ElementSettings.CurrentOption
 								if ElementSettings.MultipleOptions then
-									if table.find(ElementSettings.CurrentOption, v) then
-										RemoveTable(ElementSettings.CurrentOption, v)
-
-										if not OptionHover then
-											Tween(Option.Header, {TextColor3 = Color3.fromRGB(100, 100, 100)})
-										end
-										Option.BackgroundTransparency = 1
-										Option.Header.Accent.Enabled = false
-										Option.Icon.Accent.Enabled = false
+									local At = table.find(Current, Value)
+									if At then
+										table.remove(Current, At)
 									else
-										table.insert(ElementSettings.CurrentOption, v)
-										Tween(Option.Header, {TextColor3 = Color3.fromRGB(255, 255, 255)})
-										Option.BackgroundTransparency = 0.8
-										Option.Header.Accent.Enabled = true
-										Option.Icon.Accent.Enabled = true
+										table.insert(Current, Value)
 									end
-									Selected = ElementSettings.CurrentOption
-
+									highlight()
+									runCallback(table.clone(Current))
 								else
-									ElementSettings.CurrentOption = {v}
-									Selected = v
-
-									ActivateColorSingle(v)
+									ElementSettings.CurrentOption = { Value }
+									highlight()
+									runCallback(Value)
 								end
-
-
-
-								CB(Selected, function()
-									if ElementSettings.MultipleOptions then
-										if not ElementSettings.CurrentOption and type(ElementSettings.CurrentOption) == "table" then
-											ElementSettings.CurrentOption = {}
-										end
-									end
-								end)
 							end)
 
-
-							Option.Visible = true
-							Option.Parent = Element.Instances.Popup.Content
-
 							Option.Interact.MouseEnter:Connect(function()
-								OptionHover = true
-								if Option.Header.Accent.Enabled then
-									return
-								else
-									Tween(Option.Header, {TextColor3 = Color3.fromRGB(200,200,200)})
+								if not Option.Header.Accent.Enabled then
+									Tween(Option.Header, { TextColor3 = Color3.fromRGB(200, 200, 200) })
 								end
 							end)
 
 							Option.Interact.MouseLeave:Connect(function()
-								OptionHover = false
-								if Option.Header.Accent.Enabled then
-									return
-								else
-									Tween(Option.Header, {TextColor3 = Color3.fromRGB(100,100,100)})
+								if not Option.Header.Accent.Enabled then
+									Tween(Option.Header, { TextColor3 = Color3.fromRGB(100, 100, 100) })
 								end
-							end)	
+							end)
 
+							Option.Visible = true
+							Option.Parent = Popup.Content
+							OptionFrames[#OptionFrames + 1] = { Frame = Option, Value = Value }
 						end
+
+						highlight()
 					end
 
-					Refresh()
+					--// Interaction System \\--
+					Element.Instances.Element.Icon.MouseButton1Click:Connect(function()
+						PopupOverlay.Visible = true
+						Popup.Visible = true
 
-					if ElementSettings.CurrentOption then
-						if type(ElementSettings.CurrentOption) == "string" then
-							ElementSettings.CurrentOption = {ElementSettings.CurrentOption}
+						if OutsideConnection then
+							OutsideConnection:Disconnect()
 						end
-						if not ElementSettings.MultipleOptions and type(ElementSettings.CurrentOption) == "table" then
-							ElementSettings.CurrentOption = {ElementSettings.CurrentOption[1]}
-						end
-					else
-						ElementSettings.CurrentOption = {}
-					end
+						OutsideConnection = UserInputService.InputBegan:Connect(function(i, g)
+							if g then
+								return
+							end
+							if i.UserInputType ~= Enum.UserInputType.MouseButton1 and i.UserInputType ~= Enum.UserInputType.Touch then
+								return
+							end
+							local p, pos, size = i.Position, Popup.AbsolutePosition, Popup.AbsoluteSize
+							if not (p.X >= pos.X and p.X <= pos.X + size.X and p.Y >= pos.Y and p.Y <= pos.Y + size.Y) then
+								closePopup()
+							end
+						end)
+					end)
 
-					local Selected, ind = nil,0
-					for i,v in pairs(ElementSettings.CurrentOption) do
-						ind = ind + 1
-					end
-					if ind == 1 then Selected = ElementSettings.CurrentOption[1] else Selected = ElementSettings.CurrentOption end
-					CB(Selected)
-					if type(Selected) == "string" then 
-						Tween(Element.Instances.Popup.Content[Selected], {BackgroundTransparency = 0.8})
-						Tween(Element.Instances.Popup.Content[Selected].Header, {TextColor3 = Color3.fromRGB(255,255,255)})
-						Element.Instances.Popup.Content[Selected].Header.Accent.Enabled = true
-						Element.Instances.Popup.Content[Selected].Icon.Accent.Enabled = true
-					else
-						for i,v in pairs(Selected) do
-							Tween(Element.Instances.Popup.Content[Selected], {BackgroundTransparency = 0.8})
-							Tween(Element.Instances.Popup.Content[Selected].Header, {TextColor3 = Color3.fromRGB(255,255,255)})
-							Element.Instances.Popup.Content[Selected].Header.Accent.Enabled = true
-							Element.Instances.Popup.Content[Selected].Icon.Accent.Enabled = true
-						end
-					end
+					ElementSettings.CurrentOption = normalise(ElementSettings.CurrentOption)
+					rebuild()
 
 					if ElementSettings.MultipleOptions then
-						if not ElementSettings.CurrentOption and type(ElementSettings.CurrentOption) == "table" then
-							ElementSettings.CurrentOption = {}
+						runCallback(table.clone(ElementSettings.CurrentOption))
+					elseif ElementSettings.CurrentOption[1] ~= nil then
+						runCallback(ElementSettings.CurrentOption[1])
+					end
+
+					function Element:Set(NewElementSettings, NewIndex, ignoreCallback)
+						NewElementSettings = NewElementSettings or {}
+						for Key, Value in pairs(Element.Values) do
+							if NewElementSettings[Key] == nil then
+								NewElementSettings[Key] = Value
+							end
 						end
+
+						local OldOptions = ElementSettings.Options
+
+						ElementSettings = NewElementSettings
+						Element.Values = ElementSettings
+						ElementSettings.Options = copyStrings(ElementSettings.Options)
+						ElementSettings.Callback = ElementSettings.Callback or function() end
+						ElementSettings.CurrentOption = normalise(ElementSettings.CurrentOption)
+
+						Element.Instances.Element.Header.Text = ElementSettings.Name
+						Popup.Header.Text = ElementSettings.Name
+
+						if sameList(OldOptions, ElementSettings.Options) then
+							highlight()
+						else
+							rebuild()
+						end
+
+						if not ignoreCallback then
+							if ElementSettings.MultipleOptions then
+								runCallback(table.clone(ElementSettings.CurrentOption))
+							elseif ElementSettings.CurrentOption[1] ~= nil then
+								runCallback(ElementSettings.CurrentOption[1])
+							end
+						end
+					end
+
+					function Element:SetVisible(State)
+						Element.Instances.Element.Visible = State and true or false
+					end
+
+					function Element:IsVisible()
+						return Element.Instances.Element.Visible
 					end
 
 					function Element:Destroy()
-						Element.Instance:Destroy()
+						closePopup()
+						Element.Instances.Element:Destroy()
+						Popup:Destroy()
+						Groupbox.Elements[Index] = nil
 					end
 
-					Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name] = Element
-					return Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name]
+					Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[Index] = Element
+					return Element
 				end
 
 				function Groupbox:CreateBind(ElementSettings) -- will be merged with toggles and labels soon
