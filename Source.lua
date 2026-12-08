@@ -2122,6 +2122,9 @@ setmetatable(TransparencyValues, {
 
 local oldSizeX, oldSizeY, oldPosX, oldPosY
 
+-- Interfaces hidden via the fast path (big windows): Unhide skips the per-instance restore for these.
+local FastHidden = setmetatable({}, { __mode = "k" })
+
 -- Hides the given object
 local function Hide(Interface, JustHide: boolean?, Notify: boolean?, Bind: string?)
 	JustHide = JustHide or false
@@ -2130,7 +2133,14 @@ local function Hide(Interface, JustHide: boolean?, Notify: boolean?, Bind: strin
 	-- Clear Table
 	table.clear(TransparencyValues[Interface.Name])
 
-	for i, v in pairs(Interface:GetDescendants()) do
+	-- Fast path: a window with hundreds of instances (every tab and element) used to get a GUID attribute
+	-- and a tween per instance on every hide, which is what made toggling the menu lag. For big
+	-- interfaces skip all of that and just hide the root after the short delay below.
+	local hideDescendants = Interface:GetDescendants()
+	local fastPath = #hideDescendants > 150
+	FastHidden[Interface] = fastPath or nil
+
+	for i, v in pairs(fastPath and {} or hideDescendants) do
 		if
 			v.ClassName ~= "Folder"
 			and v.ClassName ~= "UICorner"
@@ -2194,7 +2204,7 @@ local function Hide(Interface, JustHide: boolean?, Notify: boolean?, Bind: strin
 		end
 	end
 
-	if Interface.ClassName ~= "ScreenGui" then
+	if Interface.ClassName ~= "ScreenGui" and not fastPath then
 		if JustHide == false then
 			Interface:SetAttribute("InstanceID", HttpService:GenerateGUID(false)) -- we are doing this cus roblox fucking removed/disabled the UniqueId feature, and stuff might have the same name
 
@@ -2310,7 +2320,10 @@ local function Unhide(Interface)
 		Interface.Visible = true
 	end
 
-	for i, v in pairs(Interface:GetDescendants()) do
+	local fastUnhide = FastHidden[Interface]
+	FastHidden[Interface] = nil
+
+	for i, v in pairs(fastUnhide and {} or Interface:GetDescendants()) do
 		if
 			v.ClassName ~= "Folder"
 			and v.ClassName ~= "UICorner"
@@ -2389,7 +2402,7 @@ local function Unhide(Interface)
 	end
 
 	pcall(function()
-		if Interface.ClassName ~= "ScreenGui" then
+		if Interface.ClassName ~= "ScreenGui" and not fastUnhide then
 			if
 				(Interface.ClassName == "Frame")
 				and TransparencyValues[Interface.Name][Interface:GetAttribute("InstanceID")].BackgroundTransparency
