@@ -1,6 +1,6 @@
 # Starlight — Optimization and Source Audit Notes
 
-This file summarizes the edits made to the supplied Roblox Luau UI library. Items 1 to 11 are the first optimisation pass; items 14 to 23 are the later bug-review pass. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
+This file summarizes the edits made to the supplied Roblox Luau UI library. Items 1 to 11 are the first optimisation pass, items 14 to 23 are the later bug-review pass, and items 12 and 13 cover the Acrylic module. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
 
 ## Changes applied to `Source.lua`
 
@@ -141,38 +141,36 @@ All changes are in `Source.lua`. `SOURCE_CHANGES.patch` is the full diff from th
 
 ### About `SOURCE_CHANGES.patch`
 
-The previous patch also contained hunks for `Modules/Acrylic/src/AcrylicBlur.luau` and `README.md` that did not match the files in this archive (items 12 and 13 below were never applied). It was replaced with a `Source.lua`-only diff so it matches what is shipped.
+The previous patch also contained hunks for `Modules/Acrylic/src/AcrylicBlur.luau` and `README.md` that did not match the files in this archive (the Acrylic changes in items 12 and 13 were not in the archive at that point; they are applied now). It was replaced with a `Source.lua`-only diff so it matches what is shipped.
 
-## Changes applied to `Modules/Acrylic/src/AcrylicBlur.luau`
+## Changes applied to `Modules/Acrylic/`
 
-### 12. Acrylic feature gate and disabled-state handling (NOT applied in this archive)
+`ACRYLIC_CHANGES.patch` is the diff of `Modules/Acrylic/src/` against the original upload. `Modules/Acrylic/Build.luau` was regenerated from the updated sources.
 
-**Original issue:** The early-return condition in `AcrylicBlur.luau` did not match the gate in the other Acrylic files, and it referenced an undeclared `isStudio`. If the feature was disabled, the component could continue and later dereference a missing model.
+### 12. One Acrylic feature gate, and a safe disabled state
 
-**Status:** The archive still contains the original code. Nothing listed in the original plan was applied to this file:
+**Original issue:** The three modules used different, wrong gate expressions. `AcrylicBlur.luau` returned when the gate was true, the opposite of `init.luau` and `CreateAcrylic.luau`, and read an undeclared `isStudio`. The expression `(NoAnticheat or not SecureMode)` also let `NoAnticheat = true` override `SecureMode`. When Acrylic was disabled, `Blur.Model` was `nil`, and `Source.lua` code such as `AcrylicObject.Model.Transparency = 1` (colour picker and dropdown) would error.
 
-- The gate is still `if (getgenv and (...) or isStudio) then return end`. This returns when the gate is **true**. `init.luau` and `CreateAcrylic.luau` use `if not (...) then return end`, which returns when the gate is **false**. The two forms are opposite, so Acrylic blur is disabled exactly when the other modules enable Acrylic.
-- `isStudio` is still read without being declared in `AcrylicBlur.luau`. It resolves to a global lookup, not a local.
-- There is no `enabled` flag, no `nil, nil` return, and no `RunService` or `Workspace` local.
-- Component methods still update the model without checking that it exists.
+**Change:** `Utils.luau` now exports `isAcrylicEnabled()` as its third value, and `init.luau`, `CreateAcrylic.luau`, and `AcrylicBlur.luau` all use it. It matches the logic already in the shipped `Build.luau`: in an executor Acrylic is on unless `NoAnticheat == false`, always off when `SecureMode` is set, and always on in Studio. When disabled, `AcrylicBlur` returns the same API with an inert, unparented `Part` as `Model`, so callers do not error and nothing renders. `Blur.Enabled` reports the state.
 
-**Next step:** Make the gate match `init.luau` (return when the gate is false), declare `isStudio` locally, return `nil, nil` when disabled, and guard each method that touches the model.
+### 13. Per-component cleanup and camera handling
 
-### 13. Per-component connection cleanup (NOT applied in this archive)
+**Original issue:** Position, size, and parent listeners were added to a shared `Creator.Signals` list that was never cleaned, so destroyed components leaked listeners and 3D parts. `BlurFolder` and the render listeners were bound to the camera that existed at load.
 
-**Original issue:** Absolute position, size, and parent listeners were registered through the shared `Creator.AddSignal` list. Destroying a component did not remove them or the Acrylic model.
+**Change:**
+- Each component keeps its own connection list and gets `Blur.Destroy()` (also exposed as `AcrylicPaint.Destroy`). It runs automatically when the component's frame is destroyed, for example when its notification is removed.
+- The blur folder is resolved on demand. A listener on `Workspace.CurrentCamera` re-binds the camera signals and re-parents the model, and a missing camera at load is tolerated.
+- `Utils.luau` no longer errors when `CurrentCamera` is `nil`.
 
-**Status:** Not applied. `AcrylicBlur.luau` still registers its listeners with `Creator.AddSignal`. The component has no per-instance connection list and no `Destroy` method. The only cleanup is a `Destroying` handler on the model. That handler disconnects entries from a `cleanups` table that is declared as empty and never filled, so it does nothing.
-
-**Next step:** Store each connection the component creates in its own list, add a `Destroy` method that disconnects them and destroys the model, and fill the cleanup list as connections are made.
+**Still true:** The bundled asset `Modules/Acrylic/Acrylic.rbxm` was not regenerated (it is a binary Roblox file). The hosted `AcrylicModule.luau` that executors download is not in this archive. To use the fix, host the new `Build.luau` as your Acrylic module and set `getgenv().StarlightAcrylicSource` to its URL (and `getgenv().StarlightAcrylicRefresh = true` once to bypass the cache). In Studio, rebuild `ReplicatedStorage.AcrylicBundled` from `src/`.
 
 ## Files intentionally not rewritten
 
-- `Modules/Acrylic/Build.luau` is autogenerated and is marked in the source as not intended for manual editing.
+- `Modules/Acrylic/Build.luau` is marked as autogenerated by Maui. It was regenerated by hand from `src/` for this update (module bodies replaced, loader unchanged). Rebuild it with your normal bundler when you can.
 - `Modules/Acrylic/Acrylic.rbxm` is a bundled asset representation.
 - The hosted `AcrylicModule.luau` is not included as a standalone hosted source file in this archive.
 
-The Acrylic source changes in `Modules/Acrylic/src/` will not automatically reach the live executor loader. The hosted Acrylic module and Studio's `ReplicatedStorage.AcrylicBundled` must be regenerated/replaced using the original bundling process. That bundling process is not fully included in this archive.
+The updated Acrylic code only takes effect once it is hosted or bundled as described under item 13.
 
 ## Issues identified but not patched
 
@@ -183,18 +181,16 @@ The Acrylic source changes in `Modules/Acrylic/src/` will not automatically reac
 | `PromptDialog` has its modal return commented out | Consumers cannot reliably retain a modal handle | Return a modal controller with `Close`/`Destroy` methods. |
 | Asynchronous element construction | `Instance` may not be ready immediately after a constructor returns (groupboxes build in `task.spawn`) | Build synchronously or expose `Ready` and `OnReady`. |
 | Connections created directly throughout element methods | Destroying a control may leave active listeners or loops | Give each control a connection registry and disconnect it on `Destroy`. |
-| Camera references may become stale after `CurrentCamera` changes | `Source.lua` captures `Camera` once at startup; Acrylic and positioning logic can keep observing the old camera | Listen for `Workspace:GetPropertyChangedSignal("CurrentCamera")` and rebind camera signals. |
+| Camera references may become stale after `CurrentCamera` changes | `Source.lua` captures `Camera` once at startup (the Acrylic modules now handle camera changes) | Listen for `Workspace:GetPropertyChangedSignal("CurrentCamera")` and rebind camera signals. |
 | Acrylic init and blur modules have multiple representations | Editing one source copy may not affect deployed bundle | Set up a reproducible build and a single versioned artifact pipeline. |
-| `AcrylicBlur.luau` gate is inverted relative to `init.luau` and `CreateAcrylic.luau` (see item 12) | Blur is disabled when the other Acrylic modules are enabled, so behavior differs between the two paths | Make the gate match `init.luau` and test in both Studio and an executor. |
 | Slider input validation is limited | Invalid/degenerate ranges can cause bad math or display state | Validate numeric bounds and increments before constructing the slider. |
 | Theme input is not schema-validated | Incomplete custom themes can assign nil or wrong types | Validate every group/key/value type before `SetTheme`. |
 | Config path names are only partly sanitized | The prebuilt Create Config button strips `/` and `\\`, but `SaveConfig`, `LoadConfig`, and `ImportConfig` do not normalize names, so traversal patterns can cause unexpected locations | Normalize and reject unsafe names in the file-system layer. |
 | Remote Acrylic source is compiled without hash/signature verification | A modified remote response executes as code. Source is cached on disk after the first download, so a bad response persists until `StarlightAcrylicRefresh` is set | Pin the version and verify a trusted digest/signature before `loadstring`. |
-| Notification pruning should also own Acrylic cleanup | GUI/blur resources may survive notification removal | Destroy Acrylic objects and disconnect all related listeners when history entries are pruned. |
 
 ## Recommended test order
 
-Before testing, fix the Acrylic gate in `AcrylicBlur.luau` (item 12). The archive still has the original inverted condition.
+Host or bundle the updated Acrylic module first (item 13), otherwise executors keep loading the old one.
 
 1. Test the `getgenv` guard in Studio and executor contexts.
 2. Test normal startup with interface model build `B5B9` and the matching Acrylic bundle.
@@ -205,7 +201,7 @@ Before testing, fix the Acrylic gate in `AcrylicBlur.luau` (item 12). The archiv
 6. Test `MaxCharacters` with `-1`, `0`, `1`, and a larger value in both inputs and dialogs.
 7. Rename a section and verify only the new key remains in `Window.TabSections`.
 8. Call `Groupbox:Set` with a partial settings table and confirm its column/style/name remain correct.
-9. Toggle Acrylic feature flags, destroy components, and check for orphaned parts/connections.
+9. Run with `SecureMode = true` and with `NoAnticheat = false`: no blur parts should appear, and opening a colour picker or dropdown must not error. Then run normally, remove notifications, and check that no `Starlight Blur Elements` parts remain. Replace `workspace.CurrentCamera` and confirm the blur follows the new camera.
 10. Run repeated create/destroy and notification stress tests while watching the built-in profiler.
 
 ## Verification statement

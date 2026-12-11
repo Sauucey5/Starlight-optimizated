@@ -65,6 +65,7 @@ return function()
 	AcrylicPaint.Model = Blur.Model
 	AcrylicPaint.AddParent = Blur.AddParent
 	AcrylicPaint.SetVisibility = Blur.SetVisibility
+	AcrylicPaint.Destroy = Blur.Destroy
 
 	return AcrylicPaint
 end

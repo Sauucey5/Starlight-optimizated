@@ -50,7 +50,7 @@ The library reads these optional globals before it loads. Set them with `getgenv
 
 The Acrylic module is cached at `Starlight/AcrylicModule.luau` in the executor workspace when file functions are available. Later launches compile the cached copy and skip the download. The module is compiled with `loadstring`, so the source is not verified by hash or signature.
 
-In Studio, `getgenv` is not used. Studio enables Acrylic and reads the bundled module.
+In Studio, Acrylic is always on and the bundled module is read. In an executor, Acrylic is on unless `NoAnticheat` is `false`, and `SecureMode` always turns it off. When it is off, `AcrylicPaint` objects still exist but their `Model` is an inert part and nothing is drawn.
 
 ## Top-level fields
 
@@ -471,10 +471,10 @@ See `OPTIMIZATION_NOTES.md`, items 14 to 23, for the full list. The ones that ch
 
 ## Limitations
 
-- **Acrylic blur gate.** `Modules/Acrylic/src/AcrylicBlur.luau` still uses the original early-return condition. It returns when the feature gate is true, which is the opposite of `init.luau` and `CreateAcrylic.luau`. It also reads `isStudio`, which is not declared in that file. Treat Acrylic blur as unverified until this is fixed.
+- **Acrylic needs re-hosting.** `Modules/Acrylic/` was fixed (one shared gate, per-component cleanup, camera changes), but executors download the Acrylic module from a remote host. Host the updated `Modules/Acrylic/Build.luau` and set `getgenv().StarlightAcrylicSource`, or they keep running the old module. See `OPTIMIZATION_NOTES.md`, items 12 and 13.
 - **Element constructors are not all synchronous.** An element's `Instance` may not exist right after the constructor returns.
 - **Connections.** Element methods create connections directly and do not keep a registry. `Destroy` on an element does not disconnect every listener it created.
-- **Camera.** The `Camera` reference is captured once at startup. If `CurrentCamera` changes, Acrylic and positioning logic can keep using the old one.
+- **Camera.** `Source.lua` captures `Camera` once at startup. The Acrylic modules now follow `CurrentCamera` changes, but window positioning code in `Source.lua` does not.
 - **Not tested at runtime.** The source changes listed in `OPTIMIZATION_NOTES.md` have not been checked in Studio or an executor.
 - **Studio demo.** The `Testing` block calls `NebulaIcons:GetIcon`, so it still errors in Studio without that module.
 - **Missing callbacks.** Toggle, slider, input, and button callbacks are not defaulted. Always pass a `Callback`.

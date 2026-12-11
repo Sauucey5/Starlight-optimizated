@@ -1,0 +1,789 @@
+diff -ru a/src/AcrylicBlur.luau b/src/AcrylicBlur.luau
+--- a/src/AcrylicBlur.luau	2026-12-11 15:29:54.974858881 +0800
++++ b/src/AcrylicBlur.luau	2026-12-11 15:29:54.976143098 +0800
+@@ -1,124 +1,233 @@
+-local Creator = require(script.Parent.Creator)
+-local createAcrylic = require(script.Parent.CreateAcrylic)
+-local viewportPointToWorld, getOffset = unpack(require(script.Parent.Utils))
+-
+-local BlurFolder = game:GetService("Workspace").CurrentCamera:FindFirstChild("Starlight Blur Elements") and game:GetService("Workspace").CurrentCamera["Starlight Blur Elements"] or Instance.new("Folder", game:GetService("Workspace").CurrentCamera)
+-BlurFolder.Name = "Starlight Blur Elements"
+-
+-local function createAcrylicBlur(distance)
+-	
+-	if (getgenv and ((getgenv().NoAnticheat == nil and true or getgenv().NoAnticheat) or not getgenv().SecureMode) or isStudio) then return end
+-	local cleanups = {}
+-
+-	distance = distance or 0.001
+-	local positions = {
+-		topLeft = Vector2.new(),
+-		topRight = Vector2.new(),
+-		bottomRight = Vector2.new(),
+-	}
+-	local model = createAcrylic()
+-	local mesh = model:FindFirstChildWhichIsA("SpecialMesh")
+-
+-	model.Parent = BlurFolder
+-
+-	local function updatePositions(size, position)
+-		positions.topLeft = position
+-		positions.topRight = position + Vector2.new(size.X, 0)
+-		positions.bottomRight = position + size
+-	end
+-
+-	local function render()
+-		local camera = game:GetService("Workspace").CurrentCamera
+-		local cameraTransform = if camera then camera.CFrame else CFrame.identity
+-
+-		local topLeft = positions.topLeft
+-		local topRight = positions.topRight
+-		local bottomRight = positions.bottomRight
+-
+-		local topLeft3D = viewportPointToWorld(topLeft, distance)
+-		local topRight3D = viewportPointToWorld(topRight, distance)
+-		local bottomRight3D = viewportPointToWorld(bottomRight, distance)
+-
+-		local width = (topRight3D - topLeft3D).Magnitude
+-		local height = (topRight3D - bottomRight3D).Magnitude
+-
+-		model.CFrame =
+-			CFrame.fromMatrix((topLeft3D + bottomRight3D) / 2, cameraTransform.XVector, cameraTransform.YVector, cameraTransform.ZVector)
+-
+-		if mesh then
+-			mesh.Scale = Vector3.new(width, height, 0)
+-		end
+-	end
+-
+-	local function onChange(rbx)
+-		local offset = getOffset()
+-		local size = rbx.AbsoluteSize - Vector2.new(offset, offset)
+-		local position = rbx.AbsolutePosition + Vector2.new(offset / 2, offset / 2)
+-
+-		updatePositions(size, position)
+-		task.spawn(render)
+-	end
+-
+-	local function renderOnChange()
+-		local camera = game:GetService("Workspace").CurrentCamera
+-		if not camera then
+-			return
+-		end
+-
+-		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("CFrame"):Connect(render)
+-		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(render)
+-		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("FieldOfView"):Connect(render)
+-		task.spawn(render)
+-	end
+-
+-	model.Destroying:Connect(function()
+-		for _, item in cleanups do
+-			pcall(function()
+-				item:Disconnect()
+-			end)
+-		end
+-	end)
+-
+-	renderOnChange()
+-
+-	return onChange, model
+-end
+-
+-return function(distance)
+-	local Blur = {}
+-	local onChange, model = createAcrylicBlur(distance)
+-
+-	local comp = Creator.New("Frame", {
+-		BackgroundTransparency = 1,
+-		Size = UDim2.fromScale(1, 1),
+-	})
+-
+-	Creator.AddSignal(comp:GetPropertyChangedSignal("AbsolutePosition"), function()
+-		pcall(onChange, comp)
+-	end)
+-
+-	Creator.AddSignal(comp:GetPropertyChangedSignal("AbsoluteSize"), function()
+-		pcall(onChange, comp)
+-	end)
+-
+-	Blur.AddParent = function(Parent)
+-		Creator.AddSignal(Parent:GetPropertyChangedSignal("Visible"), function()
+-			Blur.SetVisibility(Parent.Visible)
+-		end)
+-		model.Color = Parent.BackgroundColor3
+-		Creator.AddSignal(Parent:GetPropertyChangedSignal("BackgroundColor3"), function()
+-			model.Color = Parent.BackgroundColor3
+-		end)
+-	end
+-
+-	Blur.SetVisibility = function(Value)
+-		pcall(function()
+-			model.Transparency = Value and 0.98 or 1
+-		end)
+-	end
+-
+-	Blur.Frame = comp
+-	Blur.Model = model
+-
+-	return Blur
+-end
++local Creator = require(script.Parent.Creator)
++local createAcrylic = require(script.Parent.CreateAcrylic)
++local Utils = require(script.Parent.Utils)
++local viewportPointToWorld, getOffset, isAcrylicEnabled = Utils[1], Utils[2], Utils[3]
++
++local Workspace = game:GetService("Workspace")
++
++-- Resolved on demand so a replaced CurrentCamera is picked up (and a nil camera at load is tolerated).
++local function getBlurFolder()
++	local camera = Workspace.CurrentCamera
++	if not camera then
++		return nil
++	end
++	local folder = camera:FindFirstChild("Starlight Blur Elements")
++	if not folder then
++		folder = Instance.new("Folder")
++		folder.Name = "Starlight Blur Elements"
++		folder.Parent = camera
++	end
++	return folder
++end
++
++local function disconnectAll(list)
++	for _, item in list do
++		pcall(function()
++			item:Disconnect()
++		end)
++	end
++	table.clear(list)
++end
++
++-- Returns onChange, model, cleanup. Returns nil, nil, nil when Acrylic is disabled.
++local function createAcrylicBlur(distance)
++	if not isAcrylicEnabled() then
++		return nil, nil, nil
++	end
++
++	local model = createAcrylic()
++	if not model then
++		return nil, nil, nil
++	end
++	local mesh = model:FindFirstChildWhichIsA("SpecialMesh")
++
++	distance = distance or 0.001
++	local positions = {
++		topLeft = Vector2.new(),
++		topRight = Vector2.new(),
++		bottomRight = Vector2.new(),
++	}
++	local cameraConnections = {}
++	local permanentConnections = {}
++	local destroyed = false
++
++	local function updatePositions(size, position)
++		positions.topLeft = position
++		positions.topRight = position + Vector2.new(size.X, 0)
++		positions.bottomRight = position + size
++	end
++
++	local function render()
++		if destroyed then
++			return
++		end
++		local camera = Workspace.CurrentCamera
++		if not camera then
++			return
++		end
++		local cameraTransform = camera.CFrame
++
++		local topLeft3D = viewportPointToWorld(positions.topLeft, distance)
++		local topRight3D = viewportPointToWorld(positions.topRight, distance)
++		local bottomRight3D = viewportPointToWorld(positions.bottomRight, distance)
++
++		local width = (topRight3D - topLeft3D).Magnitude
++		local height = (topRight3D - bottomRight3D).Magnitude
++
++		model.CFrame = CFrame.fromMatrix(
++			(topLeft3D + bottomRight3D) / 2,
++			cameraTransform.XVector,
++			cameraTransform.YVector,
++			cameraTransform.ZVector
++		)
++
++		if mesh then
++			mesh.Scale = Vector3.new(width, height, 0)
++		end
++	end
++
++	local function onChange(rbx)
++		if destroyed then
++			return
++		end
++		local offset = getOffset()
++		local size = rbx.AbsoluteSize - Vector2.new(offset, offset)
++		local position = rbx.AbsolutePosition + Vector2.new(offset / 2, offset / 2)
++
++		updatePositions(size, position)
++		task.spawn(render)
++	end
++
++	-- (Re)attach to whatever the current camera is.
++	local function bindCamera()
++		disconnectAll(cameraConnections)
++		if destroyed then
++			return
++		end
++		local camera = Workspace.CurrentCamera
++		if not camera then
++			return
++		end
++		local folder = getBlurFolder()
++		if folder and model.Parent ~= folder then
++			model.Parent = folder
++		end
++		cameraConnections[#cameraConnections + 1] = camera:GetPropertyChangedSignal("CFrame"):Connect(render)
++		cameraConnections[#cameraConnections + 1] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(render)
++		cameraConnections[#cameraConnections + 1] = camera:GetPropertyChangedSignal("FieldOfView"):Connect(render)
++		task.spawn(render)
++	end
++
++	local function cleanup()
++		if destroyed then
++			return
++		end
++		destroyed = true
++		disconnectAll(cameraConnections)
++		disconnectAll(permanentConnections)
++		pcall(function()
++			model:Destroy()
++		end)
++	end
++
++	permanentConnections[#permanentConnections + 1] =
++		Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
++	permanentConnections[#permanentConnections + 1] = model.Destroying:Connect(function()
++		destroyed = true
++		disconnectAll(cameraConnections)
++		disconnectAll(permanentConnections)
++	end)
++
++	bindCamera()
++
++	return onChange, model, cleanup
++end
++
++return function(distance)
++	local Blur = {}
++	local connections = {}
++	local destroyed = false
++
++	local onChange, model, cleanupModel = createAcrylicBlur(distance)
++	local enabled = onChange ~= nil
++	if not enabled then
++		-- Disabled: keep the same API shape. The model is an inert, unparented Part so callers that
++		-- set Model.Size or Model.Transparency do not error, and nothing is rendered.
++		model = Instance.new("Part")
++	end
++
++	local comp = Creator.New("Frame", {
++		BackgroundTransparency = 1,
++		Size = UDim2.fromScale(1, 1),
++	})
++
++	local function track(connection)
++		connections[#connections + 1] = connection
++		return connection
++	end
++
++	if enabled then
++		track(comp:GetPropertyChangedSignal("AbsolutePosition"):Connect(function()
++			pcall(onChange, comp)
++		end))
++		track(comp:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
++			pcall(onChange, comp)
++		end))
++	end
++
++	Blur.AddParent = function(Parent)
++		if not enabled or destroyed then
++			return
++		end
++		track(Parent:GetPropertyChangedSignal("Visible"):Connect(function()
++			Blur.SetVisibility(Parent.Visible)
++		end))
++		model.Color = Parent.BackgroundColor3
++		track(Parent:GetPropertyChangedSignal("BackgroundColor3"):Connect(function()
++			model.Color = Parent.BackgroundColor3
++		end))
++	end
++
++	Blur.SetVisibility = function(Value)
++		if not enabled then
++			return
++		end
++		pcall(function()
++			model.Transparency = Value and 0.98 or 1
++		end)
++	end
++
++	-- Disconnects this component's listeners and destroys its 3D model. Also runs automatically
++	-- when the component's frame is destroyed (for example when its parent notification is removed).
++	Blur.Destroy = function()
++		if destroyed then
++			return
++		end
++		destroyed = true
++		disconnectAll(connections)
++		if cleanupModel then
++			cleanupModel()
++		else
++			model:Destroy()
++		end
++		comp:Destroy()
++	end
++
++	track(comp.Destroying:Connect(function()
++		if not destroyed then
++			destroyed = true
++			disconnectAll(connections)
++			if cleanupModel then
++				cleanupModel()
++			else
++				model:Destroy()
++			end
++		end
++	end))
++
++	Blur.Enabled = enabled
++	Blur.Frame = comp
++	Blur.Model = model
++
++	return Blur
++end
+diff -ru a/src/AcrylicPaint.luau b/src/AcrylicPaint.luau
+--- a/src/AcrylicPaint.luau	2026-12-11 15:29:54.974926983 +0800
++++ b/src/AcrylicPaint.luau	2026-12-11 15:29:54.976187864 +0800
+@@ -1,70 +1,71 @@
+-local Creator = require(script.Parent.Creator)
+-local AcrylicBlur = require(script.Parent.AcrylicBlur)
+-
+-local New = Creator.New
+-
+-return function()
+-	local AcrylicPaint = {}
+-
+-	AcrylicPaint.Frame = New("Frame", {
+-		Size = UDim2.fromScale(1, 1),
+-		BackgroundTransparency = 0.9,
+-		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+-		BorderSizePixel = 0,
+-		Name = "Acrylic",
+-		ZIndex = 0,
+-	}, {
+-		New("ImageLabel", {
+-			Image = "rbxassetid://8992230677",
+-			ScaleType = "Slice",
+-			SliceCenter = Rect.new(Vector2.new(99, 99), Vector2.new(99, 99)),
+-			AnchorPoint = Vector2.new(0.5, 0.5),
+-			Size = UDim2.new(1, 120, 1, 116),
+-			Position = UDim2.new(0.5, 0, 0.5, 0),
+-			BackgroundTransparency = 1,
+-			ImageColor3 = Color3.fromRGB(0, 0, 0),
+-			ImageTransparency = 0.7,
+-			Name = "shadow"
+-		}),
+-
+-		New("UICorner", {
+-			CornerRadius = UDim.new(0, 8),
+-		}),
+-
+-		New("ImageLabel", {
+-			Image = "rbxassetid://9968344105",
+-			ImageTransparency = 0.98,
+-			ScaleType = Enum.ScaleType.Tile,
+-			TileSize = UDim2.new(0, 128, 0, 128),
+-			Size = UDim2.fromScale(1, 1),
+-			BackgroundTransparency = 1,
+-			Name = "tint"
+-		}, {
+-			New("UICorner", {
+-				CornerRadius = UDim.new(0, 8),
+-			}),
+-		}),
+-
+-		New("ImageLabel", {
+-			Image = "rbxassetid://9968344227",
+-			ImageTransparency = 0.9,
+-			ScaleType = Enum.ScaleType.Tile,
+-			TileSize = UDim2.new(0, 128, 0, 128),
+-			Size = UDim2.fromScale(1, 1),
+-			BackgroundTransparency = 1,
+-			Name = "Noise"
+-		}, {
+-			New("UICorner", {
+-				CornerRadius = UDim.new(0, 8),
+-			}),
+-		}),
+-	})
+-
+-	local Blur = AcrylicBlur()
+-	Blur.Frame.Parent = AcrylicPaint.Frame
+-	AcrylicPaint.Model = Blur.Model
+-	AcrylicPaint.AddParent = Blur.AddParent
+-	AcrylicPaint.SetVisibility = Blur.SetVisibility
+-
+-	return AcrylicPaint
+-end
++local Creator = require(script.Parent.Creator)
++local AcrylicBlur = require(script.Parent.AcrylicBlur)
++
++local New = Creator.New
++
++return function()
++	local AcrylicPaint = {}
++
++	AcrylicPaint.Frame = New("Frame", {
++		Size = UDim2.fromScale(1, 1),
++		BackgroundTransparency = 0.9,
++		BackgroundColor3 = Color3.fromRGB(255, 255, 255),
++		BorderSizePixel = 0,
++		Name = "Acrylic",
++		ZIndex = 0,
++	}, {
++		New("ImageLabel", {
++			Image = "rbxassetid://8992230677",
++			ScaleType = "Slice",
++			SliceCenter = Rect.new(Vector2.new(99, 99), Vector2.new(99, 99)),
++			AnchorPoint = Vector2.new(0.5, 0.5),
++			Size = UDim2.new(1, 120, 1, 116),
++			Position = UDim2.new(0.5, 0, 0.5, 0),
++			BackgroundTransparency = 1,
++			ImageColor3 = Color3.fromRGB(0, 0, 0),
++			ImageTransparency = 0.7,
++			Name = "shadow"
++		}),
++
++		New("UICorner", {
++			CornerRadius = UDim.new(0, 8),
++		}),
++
++		New("ImageLabel", {
++			Image = "rbxassetid://9968344105",
++			ImageTransparency = 0.98,
++			ScaleType = Enum.ScaleType.Tile,
++			TileSize = UDim2.new(0, 128, 0, 128),
++			Size = UDim2.fromScale(1, 1),
++			BackgroundTransparency = 1,
++			Name = "tint"
++		}, {
++			New("UICorner", {
++				CornerRadius = UDim.new(0, 8),
++			}),
++		}),
++
++		New("ImageLabel", {
++			Image = "rbxassetid://9968344227",
++			ImageTransparency = 0.9,
++			ScaleType = Enum.ScaleType.Tile,
++			TileSize = UDim2.new(0, 128, 0, 128),
++			Size = UDim2.fromScale(1, 1),
++			BackgroundTransparency = 1,
++			Name = "Noise"
++		}, {
++			New("UICorner", {
++				CornerRadius = UDim.new(0, 8),
++			}),
++		}),
++	})
++
++	local Blur = AcrylicBlur()
++	Blur.Frame.Parent = AcrylicPaint.Frame
++	AcrylicPaint.Model = Blur.Model
++	AcrylicPaint.AddParent = Blur.AddParent
++	AcrylicPaint.SetVisibility = Blur.SetVisibility
++	AcrylicPaint.Destroy = Blur.Destroy
++
++	return AcrylicPaint
++end
+diff -ru a/src/CreateAcrylic.luau b/src/CreateAcrylic.luau
+--- a/src/CreateAcrylic.luau	2026-12-11 15:29:54.974956410 +0800
++++ b/src/CreateAcrylic.luau	2026-12-11 15:29:54.976197126 +0800
+@@ -1,28 +1,30 @@
+-local Creator = require(script.Parent.Creator)
+-local isStudio = game:GetService("RunService"):IsStudio()
+-
+-local function createAcrylic()
+-
+-	if not (getgenv and ((getgenv().NoAnticheat == nil and true or getgenv().NoAnticheat) or not getgenv().SecureMode) or isStudio) then return end
+-	
+-	local Part = Creator.New("Part", {
+-		Name = "Body",
+-		Color = Color3.new(0, 0, 0),
+-		Material = Enum.Material.Glass,
+-		Size = Vector3.new(1.04, 1.12, 0),
+-		Anchored = true,
+-		CanCollide = false,
+-		Locked = true,
+-		CastShadow = false,
+-		Transparency = 0.98,
+-	}, {
+-		Creator.New("SpecialMesh", {
+-			MeshType = Enum.MeshType.Brick,
+-			Offset = Vector3.new(0, 0, -0.000001),
+-		})
+-	})
+-
+-	return Part
+-end
+-
+-return createAcrylic
++local Creator = require(script.Parent.Creator)
++local isAcrylicEnabled = require(script.Parent.Utils)[3]
++
++local function createAcrylic()
++	-- Returns nil when Acrylic is disabled (SecureMode / NoAnticheat = false in an executor).
++	if not isAcrylicEnabled() then
++		return nil
++	end
++
++	local Part = Creator.New("Part", {
++		Name = "Body",
++		Color = Color3.new(0, 0, 0),
++		Material = Enum.Material.Glass,
++		Size = Vector3.new(1.04, 1.12, 0),
++		Anchored = true,
++		CanCollide = false,
++		Locked = true,
++		CastShadow = false,
++		Transparency = 0.98,
++	}, {
++		Creator.New("SpecialMesh", {
++			MeshType = Enum.MeshType.Brick,
++			Offset = Vector3.new(0, 0, -0.000001),
++		})
++	})
++
++	return Part
++end
++
++return createAcrylic
+diff -ru a/src/Utils.luau b/src/Utils.luau
+--- a/src/Utils.luau	2026-12-11 15:29:54.975017524 +0800
++++ b/src/Utils.luau	2026-12-11 15:29:54.976216376 +0800
+@@ -1,15 +1,43 @@
+-local function map(value, inMin, inMax, outMin, outMax)
+-    return (value - inMin) * (outMax - outMin) / (inMax - inMin) + outMin
+-end
+-
+-local function viewportPointToWorld(location, distance)
+-    local unitRay = workspace.CurrentCamera:ScreenPointToRay(location.X, location.Y)
+-    return unitRay.Origin + unitRay.Direction * distance
+-end
+-
+-local function getOffset()
+-    local viewportSizeY = workspace.CurrentCamera.ViewportSize.Y
+-    return map(viewportSizeY, 0, 2560, 8, 56)
+-end
+-
+-return {viewportPointToWorld, getOffset}
+\ No newline at end of file
++local RunService = game:GetService("RunService")
++local isStudio = RunService:IsStudio()
++
++local function map(value, inMin, inMax, outMin, outMax)
++    return (value - inMin) * (outMax - outMin) / (inMax - inMin) + outMin
++end
++
++local function viewportPointToWorld(location, distance)
++    local camera = workspace.CurrentCamera
++    if not camera then
++        return Vector3.zero
++    end
++    local unitRay = camera:ScreenPointToRay(location.X, location.Y)
++    return unitRay.Origin + unitRay.Direction * distance
++end
++
++local function getOffset()
++    local camera = workspace.CurrentCamera
++    local viewportSizeY = camera and camera.ViewportSize.Y or 1080
++    return map(viewportSizeY, 0, 2560, 8, 56)
++end
++
++-- Single definition of the Acrylic feature gate, shared by init, CreateAcrylic and AcrylicBlur.
++-- Executor: on unless getgenv().NoAnticheat == false, and always off when getgenv().SecureMode is set.
++-- Studio: always on.
++local function isAcrylicEnabled()
++    local enabled = false
++    if getgenv then
++        local env = getgenv()
++        if env.NoAnticheat == nil or env.NoAnticheat == true then
++            enabled = true
++        end
++        if env.SecureMode then
++            enabled = false
++        end
++    end
++    if isStudio then
++        enabled = true
++    end
++    return enabled
++end
++
++return {viewportPointToWorld, getOffset, isAcrylicEnabled}
+diff -ru a/src/init.luau b/src/init.luau
+--- a/src/init.luau	2026-12-11 15:29:54.975047273 +0800
++++ b/src/init.luau	2026-12-11 15:29:54.976223314 +0800
+@@ -1,76 +1,78 @@
+-local Lighting = game:GetService("Lighting")
+-local isStudio = game:GetService("RunService"):IsStudio()
+-local Camera = workspace.CurrentCamera
+-
+-local function init()
+-	if not (getgenv and ((getgenv().NoAnticheat == nil and true or getgenv().NoAnticheat) or not getgenv().SecureMode) or isStudio) then return end
+-	
+-	local universalDof
+-	for i,v in pairs(Lighting:GetChildren()) do
+-		if v:IsA("DepthOfFieldEffect")
+-			and v.Name ~= "starlightBlur" then
+-			universalDof = v
+-		end
+-	end
+-	
+-	if universalDof == nil then
+-		universalDof = Instance.new("DepthOfFieldEffect")
+-		universalDof.FarIntensity = 0
+-		universalDof.NearIntensity = 0
+-		universalDof.FocusDistance = 500
+-		universalDof.InFocusRadius = 500
+-		universalDof.Enabled = true
+-	end
+-
+-	local partRoot = Camera:FindFirstChild("Starlight Blur Elements") or Instance.new("Folder", Camera)
+-	partRoot.Name = "Starlight Blur Elements"
+-
+-	local blurSize         = Vector2.new(5, 2)
+-	local partSize         = 0.01
+-	local partTransparency = 0.99
+-
+-	local blurObject          = Lighting:FindFirstChild("starlightBlur") ~= nil and Lighting:FindFirstChild("starlightBlur") or universalDof:Clone()
+-	blurObject.NearIntensity  = 0
+-	blurObject.FocusDistance  = universalDof.FocusDistance
+-	blurObject.InFocusRadius = universalDof.InFocusRadius
+-	blurObject.FarIntensity = universalDof.FarIntensity
+-	blurObject.Parent         = Lighting
+-	blurObject.Name = "starlightBlur"
+-
+-	universalDof:GetPropertyChangedSignal("FarIntensity"):Connect(function()
+-		blurObject.FarIntensity = universalDof.FarIntensity
+-	end)
+-	universalDof:GetPropertyChangedSignal("InFocusRadius"):Connect(function()
+-		blurObject.InFocusRadius = universalDof.InFocusRadius
+-	end)
+-	universalDof:GetPropertyChangedSignal("FocusDistance"):Connect(function()
+-		blurObject.FocusDistance = universalDof.FocusDistance
+-	end)
+-	universalDof:GetPropertyChangedSignal("Enabled"):Connect(function()
+-		if universalDof.Enabled == false then
+-			blurObject.FarIntensity = 0
+-			blurObject.FocusDistance = 500
+-			blurObject.InFocusRadius = 500
+-		else
+-			blurObject.FarIntensity = universalDof.FarIntensity
+-			blurObject.InFocusRadius = universalDof.InFocusRadius
+-			blurObject.FocusDistance = universalDof.FocusDistance
+-		end
+-	end)
+-    
+-    local function enable()
+-       blurObject.NearIntensity = 1
+-    end
+-    
+-	local function disable()
+-		blurObject.NearIntensity = 0
+-    end
+-    enable()
+-end
+-
+-return {
+-	Init = init,
+-	AcrylicBlur = require(script.AcrylicBlur),
+-	CreateAcrylic = require(script.CreateAcrylic),
+-    AcrylicPaint = require(script.AcrylicPaint),
++local Lighting = game:GetService("Lighting")
++local isAcrylicEnabled = require(script.Utils)[3]
++
++local function init()
++	if not isAcrylicEnabled() then return end
++	
++	local universalDof
++	for i,v in pairs(Lighting:GetChildren()) do
++		if v:IsA("DepthOfFieldEffect")
++			and v.Name ~= "starlightBlur" then
++			universalDof = v
++		end
++	end
++	
++	if universalDof == nil then
++		universalDof = Instance.new("DepthOfFieldEffect")
++		universalDof.FarIntensity = 0
++		universalDof.NearIntensity = 0
++		universalDof.FocusDistance = 500
++		universalDof.InFocusRadius = 500
++		universalDof.Enabled = true
++	end
++
++	local camera = workspace.CurrentCamera
++	if camera then
++		local partRoot = camera:FindFirstChild("Starlight Blur Elements") or Instance.new("Folder", camera)
++		partRoot.Name = "Starlight Blur Elements"
++	end
++
++	local blurSize         = Vector2.new(5, 2)
++	local partSize         = 0.01
++	local partTransparency = 0.99
++
++	local blurObject          = Lighting:FindFirstChild("starlightBlur") ~= nil and Lighting:FindFirstChild("starlightBlur") or universalDof:Clone()
++	blurObject.NearIntensity  = 0
++	blurObject.FocusDistance  = universalDof.FocusDistance
++	blurObject.InFocusRadius = universalDof.InFocusRadius
++	blurObject.FarIntensity = universalDof.FarIntensity
++	blurObject.Parent         = Lighting
++	blurObject.Name = "starlightBlur"
++
++	universalDof:GetPropertyChangedSignal("FarIntensity"):Connect(function()
++		blurObject.FarIntensity = universalDof.FarIntensity
++	end)
++	universalDof:GetPropertyChangedSignal("InFocusRadius"):Connect(function()
++		blurObject.InFocusRadius = universalDof.InFocusRadius
++	end)
++	universalDof:GetPropertyChangedSignal("FocusDistance"):Connect(function()
++		blurObject.FocusDistance = universalDof.FocusDistance
++	end)
++	universalDof:GetPropertyChangedSignal("Enabled"):Connect(function()
++		if universalDof.Enabled == false then
++			blurObject.FarIntensity = 0
++			blurObject.FocusDistance = 500
++			blurObject.InFocusRadius = 500
++		else
++			blurObject.FarIntensity = universalDof.FarIntensity
++			blurObject.InFocusRadius = universalDof.InFocusRadius
++			blurObject.FocusDistance = universalDof.FocusDistance
++		end
++	end)
++    
++    local function enable()
++       blurObject.NearIntensity = 1
++    end
++    
++	local function disable()
++		blurObject.NearIntensity = 0
++    end
++    enable()
++end
++
++return {
++	Init = init,
++	AcrylicBlur = require(script.AcrylicBlur),
++	CreateAcrylic = require(script.CreateAcrylic),
++    AcrylicPaint = require(script.AcrylicPaint),
+ }
+\ No newline at end of file

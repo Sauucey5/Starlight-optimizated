@@ -1,9 +1,8 @@
 local Lighting = game:GetService("Lighting")
-local isStudio = game:GetService("RunService"):IsStudio()
-local Camera = workspace.CurrentCamera
+local isAcrylicEnabled = require(script.Utils)[3]
 
 local function init()
-	if not (getgenv and ((getgenv().NoAnticheat == nil and true or getgenv().NoAnticheat) or not getgenv().SecureMode) or isStudio) then return end
+	if not isAcrylicEnabled() then return end
 	
 	local universalDof
 	for i,v in pairs(Lighting:GetChildren()) do
@@ -22,8 +21,11 @@ local function init()
 		universalDof.Enabled = true
 	end
 
-	local partRoot = Camera:FindFirstChild("Starlight Blur Elements") or Instance.new("Folder", Camera)
-	partRoot.Name = "Starlight Blur Elements"
+	local camera = workspace.CurrentCamera
+	if camera then
+		local partRoot = camera:FindFirstChild("Starlight Blur Elements") or Instance.new("Folder", camera)
+		partRoot.Name = "Starlight Blur Elements"
+	end
 
 	local blurSize         = Vector2.new(5, 2)
 	local partSize         = 0.01

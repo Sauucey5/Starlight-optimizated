@@ -1,10 +1,12 @@
 local Creator = require(script.Parent.Creator)
-local isStudio = game:GetService("RunService"):IsStudio()
+local isAcrylicEnabled = require(script.Parent.Utils)[3]
 
 local function createAcrylic()
+	-- Returns nil when Acrylic is disabled (SecureMode / NoAnticheat = false in an executor).
+	if not isAcrylicEnabled() then
+		return nil
+	end
 
-	if not (getgenv and ((getgenv().NoAnticheat == nil and true or getgenv().NoAnticheat) or not getgenv().SecureMode) or isStudio) then return end
-	
 	local Part = Creator.New("Part", {
 		Name = "Body",
 		Color = Color3.new(0, 0, 0),

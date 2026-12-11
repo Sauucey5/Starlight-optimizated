@@ -16,7 +16,8 @@ Starlight is a Roblox Luau UI library by Nebula Softworks. Its windows, tabs, an
 | `Source.lua` | The library. Returns the `Starlight` table. |
 | `Documentation.md` | API reference written from `Source.lua`. |
 | `OPTIMIZATION_NOTES.md` | Changes made in the optimisation pass, and known gaps. Read this before release. |
-| `Modules/Acrylic/` | Acrylic blur module source and bundle. See its README. |
+| `Modules/Acrylic/` | Acrylic blur module source and bundle (`Build.luau`). Host the bundle to use the fixes. See its README. |
+| `ACRYLIC_CHANGES.patch` | Diff of `Modules/Acrylic/src/` against the original upload. |
 | `SOURCE_CHANGES.patch` | Full diff of `Source.lua` from the original upload to the current file. |
 | `AI_PROMPT.md` | Prompt to paste into an AI so it writes correct Starlight scripts. |
 
@@ -46,7 +47,7 @@ See [Documentation.md](Documentation.md) for every option, the config system, th
 
 ### Status
 
-This release has been checked by reading the code and reviewed for bugs (see items 14 to 23 in `OPTIMIZATION_NOTES.md`). It has not been runtime-tested in Studio or an executor. Some documented features are not implemented, and the Acrylic blur gate needs a fix. See `OPTIMIZATION_NOTES.md` for details.
+This release has been checked by reading the code and reviewed for bugs (see items 14 to 23 in `OPTIMIZATION_NOTES.md`). It has not been runtime-tested in Studio or an executor. Some documented features are not implemented. The Acrylic fixes only take effect after you host the updated `Build.luau`. See `OPTIMIZATION_NOTES.md` for details.
 
 > Maybe Star The Repo?
 
