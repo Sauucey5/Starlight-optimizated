@@ -1,5 +1,5 @@
---- a/Source.lua
-+++ b/Source.lua
+--- a/Source.lua	2026-12-11 15:26:37.058865864 +0800
++++ b/Source.lua	2026-12-11 15:26:37.060082115 +0800
 @@ -124,7 +124,8 @@
  local CoreGui = GetService("CoreGui")
  local InputManager
@@ -10,7 +10,36 @@
  	InputManager = GetService("VirtualInputManager")
  end
  
-@@ -1039,39 +1040,48 @@
+@@ -982,7 +983,16 @@
+ 	return TweenInfo.new(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
+ end
+ 
+-local NebulaIcons = isStudio and require(ReplicatedStorage.NebulaIcons)
++local NebulaIcons = false
++if isStudio then
++	-- Studio-only demo dependency. Do not let a missing module stop the whole library from loading.
++	local okIcons, iconModule = pcall(function()
++		return require(ReplicatedStorage:WaitForChild("NebulaIcons", 2))
++	end)
++	if okIcons then
++		NebulaIcons = iconModule
++	end
++end
+ 
+ local connections = {}
+ 
+@@ -1036,42 +1046,59 @@
+ 	["Dropdown"] = {
+ 		"CurrentOption",
+ 	},
++	["Switch"] = {
++		"CurrentValue",
++	},
++	["Checkbox"] = {
++		"CurrentValue",
++	},
++	["PrimaryButton"] = {},
++	["SecondaryButton"] = {},
  }
  
  local ConfigMethods = {
@@ -84,7 +113,18 @@
  	end,
  	UpdateOld = function(oldPath, newPath)
  		local list = listfiles(oldPath) or {}
-@@ -4082,12 +4092,13 @@
+@@ -4028,7 +4055,9 @@
+ 				Action.CurrentValue = Action.CurrentValue or ""
+ 				Action.PlaceholderText = Action.PlaceholderText or ""
+ 				Action.Numeric = Action.Numeric or false
+-				Action.Enter = Action.Enter or true
++				if Action.Enter == nil then
++					Action.Enter = true
++				end
+ 				Action.MaxCharacters = Action.MaxCharacters or -1
+ 				if Action.RemoveTextOnFocus == nil then
+ 					Action.RemoveTextOnFocus = true
+@@ -4095,12 +4124,13 @@
  				end
  
  				ActionInput.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
@@ -103,7 +143,7 @@
  				end)
  
  				ActionInput.PART_Input.PlaceholderText = Action.PlaceholderText or ""
-@@ -4562,10 +4573,22 @@
+@@ -4575,10 +4605,22 @@
  		--// SUBSECTION : User Methods
  
  		function TabSection:Set(NewName)
@@ -126,7 +166,7 @@
  		end
  
  		function TabSection:Destroy()
-@@ -5074,6 +5097,13 @@
+@@ -5087,6 +5129,13 @@
  				]]
  
  				function Groupbox:Set(NewGroupboxSettings)
@@ -140,7 +180,7 @@
  					local oldInstance = Groupbox.Instance
  
  					if NewGroupboxSettings.Style == 1 then
-@@ -5111,6 +5141,8 @@
+@@ -5124,6 +5173,8 @@
  					Groupbox.Instance.Name = "GROUPBOX_" .. GroupIndex
  					Groupbox.Instance.Parent = Tab.Instances.Page["Column_" .. NewGroupboxSettings.Column]
  
@@ -149,7 +189,208 @@
  					Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Values =
  						NewGroupboxSettings
  				end
-@@ -7311,20 +7343,15 @@
+@@ -5154,8 +5205,11 @@
+ 					
+ 
+ 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
++					ElementSettings.Callback = ElementSettings.Callback or function() end
++					local registryKey = ElementSettings.Name
+ 
+ 					local Element = {
++						Class = "PrimaryButton",
+ 						Values = ElementSettings
+ 					}
+ 
+@@ -5184,7 +5238,12 @@
+ 						ElementSettings = NewElementSettings
+ 
+ 						Element.Values = ElementSettings
+-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name] = ElementSettings
++						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
++						if registryElements[registryKey] == Element then
++							registryElements[registryKey] = nil
++						end
++						registryKey = ElementSettings.Name
++						registryElements[registryKey] = Element
+ 
+ 						Element.Instance.Name = "BUTTON_" .. ElementSettings.Name
+ 						Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
+@@ -5195,10 +5254,13 @@
+ 							Element.Instance["PART_Backdrop"].Header.UIPadding.PaddingLeft = UDim.new(0,32)
+ 						end
+ 						Element.Instance["PART_Backdrop"].Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
+-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name].Values = ElementSettings
+ 					end
+ 
+ 					function Element:Destroy()
++						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
++						if registryElements[registryKey] == Element then
++							registryElements[registryKey] = nil
++						end
+ 						Element.Instance:Destroy()
+ 					end
+ 
+@@ -5247,8 +5309,11 @@
+ 
+ 				function Groupbox:CreateSecondaryButton(ElementSettings) -- these will be merged in the next update where we allow style changing.
+ 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
++					ElementSettings.Callback = ElementSettings.Callback or function() end
++					local registryKey = ElementSettings.Name
+ 
+ 					local Element = {
++						Class = "SecondaryButton",
+ 						Values = ElementSettings
+ 					}
+ 
+@@ -5276,7 +5341,12 @@
+ 						ElementSettings = NewElementSettings
+ 
+ 						Element.Values = ElementSettings
+-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name] = ElementSettings
++						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
++						if registryElements[registryKey] == Element then
++							registryElements[registryKey] = nil
++						end
++						registryKey = ElementSettings.Name
++						registryElements[registryKey] = Element
+ 
+ 						Element.Instance.Name = "BUTTON_" .. ElementSettings.Name
+ 						Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
+@@ -5287,10 +5357,13 @@
+ 							Element.Instance["PART_Backdrop"].Header.UIPadding.PaddingLeft = UDim.new(0,32)
+ 						end
+ 						Element.Instance["PART_Backdrop"].Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
+-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name].Values = ElementSettings
+ 					end
+ 
+ 					function Element:Destroy()
++						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
++						if registryElements[registryKey] == Element then
++							registryElements[registryKey] = nil
++						end
+ 						Element.Instance:Destroy()
+ 					end
+ 
+@@ -5333,10 +5406,15 @@
+ 					--]]
+ 
+ 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
+-					ElementSettings.InitialCallback = ElementSettings.InitialCallback or true
++					ElementSettings.Callback = ElementSettings.Callback or function() end
++					local registryKey = ElementSettings.Name
++					if ElementSettings.InitialCallback == nil then
++						ElementSettings.InitialCallback = true
++					end
+ 					ElementSettings.CurrentValue = ElementSettings.CurrentValue or false
+ 
+ 					local Element = {
++						Class = "Checkbox",
+ 						Values = ElementSettings,
+ 					}
+ 
+@@ -5410,6 +5488,7 @@
+ 					end)
+ 
+ 					function Element:Set(NewElementSettings)
++						local previousValue = ElementSettings.CurrentValue
+ 						for i,v in pairs(ElementSettings) do
+ 							if NewElementSettings[i] == nil then
+ 								NewElementSettings[i] = v
+@@ -5430,10 +5509,27 @@
+ 						end
+ 						Element.Instance.Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
+ 
+-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name].Values = ElementSettings
++						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
++						if registryElements[registryKey] == Element then
++							registryElements[registryKey] = nil
++						end
++						registryKey = ElementSettings.Name
++						registryElements[registryKey] = Element
++						Set(ElementSettings.CurrentValue)
++						if ElementSettings.CurrentValue ~= previousValue then
++							local okSet, errSet = pcall(ElementSettings.Callback, ElementSettings.CurrentValue)
++							if not okSet then
++								warn("Starlight Interface Suite | "..tostring(ElementSettings.Name).." Callback Error")
++								print(tostring(errSet))
++							end
++						end
+ 					end
+ 
+ 					function Element:Destroy()
++						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
++						if registryElements[registryKey] == Element then
++							registryElements[registryKey] = nil
++						end
+ 						Element.Instance:Destroy()
+ 					end
+ 
+@@ -5456,10 +5552,15 @@
+ 					]]
+ 
+ 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
+-					ElementSettings.InitialCallback = ElementSettings.InitialCallback or true
++					ElementSettings.Callback = ElementSettings.Callback or function() end
++					local registryKey = ElementSettings.Name
++					if ElementSettings.InitialCallback == nil then
++						ElementSettings.InitialCallback = true
++					end
+ 					ElementSettings.CurrentValue = ElementSettings.CurrentValue or false
+ 
+ 					local Element = {
++						Class = "Switch",
+ 						Values = ElementSettings,
+ 					}
+ 
+@@ -5533,6 +5634,7 @@
+ 					end)
+ 
+ 					function Element:Set(NewElementSettings)
++						local previousValue = ElementSettings.CurrentValue
+ 						for i,v in pairs(ElementSettings) do
+ 							if NewElementSettings[i] == nil then
+ 								NewElementSettings[i] = v
+@@ -5553,10 +5655,27 @@
+ 						end
+ 						Element.Instance.Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
+ 
+-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name].Values = ElementSettings
++						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
++						if registryElements[registryKey] == Element then
++							registryElements[registryKey] = nil
++						end
++						registryKey = ElementSettings.Name
++						registryElements[registryKey] = Element
++						Set(ElementSettings.CurrentValue)
++						if ElementSettings.CurrentValue ~= previousValue then
++							local okSet, errSet = pcall(ElementSettings.Callback, ElementSettings.CurrentValue)
++							if not okSet then
++								warn("Starlight Interface Suite | "..tostring(ElementSettings.Name).." Callback Error")
++								print(tostring(errSet))
++							end
++						end
+ 					end
+ 
+ 					function Element:Destroy()
++						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
++						if registryElements[registryKey] == Element then
++							registryElements[registryKey] = nil
++						end
+ 						Element.Instance:Destroy()
+ 					end
+ 
+@@ -5853,7 +5972,9 @@
+ 
+ 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
+ 					ElementSettings.HoldToInteract = ElementSettings.HoldToInteract or false
+-					ElementSettings.SyncToggleState = ElementSettings.SyncToggleState or true
++					if ElementSettings.SyncToggleState == nil then
++						ElementSettings.SyncToggleState = true
++					end
+ 					do
+ 						local userChanged = ElementSettings.ChangedCallback or function() end
+ 						ElementSettings.ChangedCallback = function(newKey)
+@@ -7389,20 +7510,15 @@
  						end
  
  						Element.Instance.PART_Backdrop.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
@@ -177,7 +418,7 @@
  							if not Element.Values.Enter then
  								local Success, Response = pcall(function()
  									Element.Values.Callback(Element.Values.CurrentValue)
-@@ -10676,8 +10703,9 @@
+@@ -10754,8 +10870,9 @@
  							Starlight:Notification({
  								Title = "Configuration Error",
  								Icon = 6031071057,
@@ -188,7 +429,7 @@
  						end
  
  						Starlight:Notification({
-@@ -11340,7 +11368,11 @@
+@@ -11418,7 +11535,11 @@
  
  								table.insert(
  									data.objects,
@@ -201,7 +442,7 @@
  								)
  							end
  						end
-@@ -11367,15 +11399,29 @@
+@@ -11445,15 +11566,29 @@
  		return false, "Unable to decode JSON data."
  	end
  
@@ -238,7 +479,7 @@
  	return true
  end
  
-@@ -11395,7 +11441,10 @@
+@@ -11473,7 +11608,10 @@
  		return false, encoded
  	end
  
@@ -250,7 +491,7 @@
  	return true
  end
  
-@@ -11412,8 +11461,15 @@
+@@ -11490,8 +11628,15 @@
  	if not isfile(fullPath) then
  		return false, "Invalid file."
  	end
@@ -267,7 +508,7 @@
  end
  
  -- Copies the current config to the clipboard (when the executor supports setclipboard) and returns it.
-@@ -11455,8 +11511,16 @@
+@@ -11533,8 +11678,16 @@
  			end
  			local ok, encoded = Starlight.FileSystem:SerializeConfig()
  			if ok and encoded ~= lastSaved then
@@ -286,7 +527,7 @@
  			end
  		end
  	end)
-@@ -11981,35 +12045,55 @@
+@@ -12059,35 +12212,55 @@
  	return Starlight.Premium.Active == true
  end
  
@@ -362,333 +603,3 @@
  end
  
  --// ENDSECTION
---- a/Modules/Acrylic/src/AcrylicBlur.luau
-+++ b/Modules/Acrylic/src/AcrylicBlur.luau
-@@ -1,124 +1,167 @@
--local Creator = require(script.Parent.Creator)
--local createAcrylic = require(script.Parent.CreateAcrylic)
--local viewportPointToWorld, getOffset = unpack(require(script.Parent.Utils))
--
--local BlurFolder = game:GetService("Workspace").CurrentCamera:FindFirstChild("Starlight Blur Elements") and game:GetService("Workspace").CurrentCamera["Starlight Blur Elements"] or Instance.new("Folder", game:GetService("Workspace").CurrentCamera)
--BlurFolder.Name = "Starlight Blur Elements"
--
--local function createAcrylicBlur(distance)
--	
--	if (getgenv and ((getgenv().NoAnticheat == nil and true or getgenv().NoAnticheat) or not getgenv().SecureMode) or isStudio) then return end
--	local cleanups = {}
--
--	distance = distance or 0.001
--	local positions = {
--		topLeft = Vector2.new(),
--		topRight = Vector2.new(),
--		bottomRight = Vector2.new(),
--	}
--	local model = createAcrylic()
--	local mesh = model:FindFirstChildWhichIsA("SpecialMesh")
--
--	model.Parent = BlurFolder
--
--	local function updatePositions(size, position)
--		positions.topLeft = position
--		positions.topRight = position + Vector2.new(size.X, 0)
--		positions.bottomRight = position + size
--	end
--
--	local function render()
--		local camera = game:GetService("Workspace").CurrentCamera
--		local cameraTransform = if camera then camera.CFrame else CFrame.identity
--
--		local topLeft = positions.topLeft
--		local topRight = positions.topRight
--		local bottomRight = positions.bottomRight
--
--		local topLeft3D = viewportPointToWorld(topLeft, distance)
--		local topRight3D = viewportPointToWorld(topRight, distance)
--		local bottomRight3D = viewportPointToWorld(bottomRight, distance)
--
--		local width = (topRight3D - topLeft3D).Magnitude
--		local height = (topRight3D - bottomRight3D).Magnitude
--
--		model.CFrame =
--			CFrame.fromMatrix((topLeft3D + bottomRight3D) / 2, cameraTransform.XVector, cameraTransform.YVector, cameraTransform.ZVector)
--
--		if mesh then
--			mesh.Scale = Vector3.new(width, height, 0)
--		end
--	end
--
--	local function onChange(rbx)
--		local offset = getOffset()
--		local size = rbx.AbsoluteSize - Vector2.new(offset, offset)
--		local position = rbx.AbsolutePosition + Vector2.new(offset / 2, offset / 2)
--
--		updatePositions(size, position)
--		task.spawn(render)
--	end
--
--	local function renderOnChange()
--		local camera = game:GetService("Workspace").CurrentCamera
--		if not camera then
--			return
--		end
--
--		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("CFrame"):Connect(render)
--		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(render)
--		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("FieldOfView"):Connect(render)
--		task.spawn(render)
--	end
--
--	model.Destroying:Connect(function()
--		for _, item in cleanups do
--			pcall(function()
--				item:Disconnect()
--			end)
--		end
--	end)
--
--	renderOnChange()
--
--	return onChange, model
--end
--
--return function(distance)
--	local Blur = {}
--	local onChange, model = createAcrylicBlur(distance)
--
--	local comp = Creator.New("Frame", {
--		BackgroundTransparency = 1,
--		Size = UDim2.fromScale(1, 1),
--	})
--
--	Creator.AddSignal(comp:GetPropertyChangedSignal("AbsolutePosition"), function()
--		pcall(onChange, comp)
--	end)
--
--	Creator.AddSignal(comp:GetPropertyChangedSignal("AbsoluteSize"), function()
--		pcall(onChange, comp)
--	end)
--
--	Blur.AddParent = function(Parent)
--		Creator.AddSignal(Parent:GetPropertyChangedSignal("Visible"), function()
--			Blur.SetVisibility(Parent.Visible)
--		end)
--		model.Color = Parent.BackgroundColor3
--		Creator.AddSignal(Parent:GetPropertyChangedSignal("BackgroundColor3"), function()
--			model.Color = Parent.BackgroundColor3
--		end)
--	end
--
--	Blur.SetVisibility = function(Value)
--		pcall(function()
--			model.Transparency = Value and 0.98 or 1
--		end)
--	end
--
--	Blur.Frame = comp
--	Blur.Model = model
--
--	return Blur
--end
-+local Creator = require(script.Parent.Creator)
-+local createAcrylic = require(script.Parent.CreateAcrylic)
-+local viewportPointToWorld, getOffset = unpack(require(script.Parent.Utils))
-+
-+local Workspace = game:GetService("Workspace")
-+local RunService = game:GetService("RunService")
-+local Camera = Workspace.CurrentCamera
-+local BlurFolder = Camera:FindFirstChild("Starlight Blur Elements") or Instance.new("Folder")
-+BlurFolder.Name = "Starlight Blur Elements"
-+BlurFolder.Parent = Camera
-+local isStudio = RunService:IsStudio()
-+
-+local function createAcrylicBlur(distance)
-+	local enabled = false
-+	if getgenv then
-+		local env = getgenv()
-+		enabled = env.NoAnticheat == nil or env.NoAnticheat == true
-+		if env.SecureMode then
-+			enabled = false
-+		end
-+	end
-+	if isStudio then
-+		enabled = true
-+	end
-+	if not enabled then
-+		return nil, nil
-+	end
-+	local cleanups = {}
-+
-+	distance = distance or 0.001
-+	local positions = {
-+		topLeft = Vector2.new(),
-+		topRight = Vector2.new(),
-+		bottomRight = Vector2.new(),
-+	}
-+	local model = createAcrylic()
-+	local mesh = model:FindFirstChildWhichIsA("SpecialMesh")
-+
-+	model.Parent = BlurFolder
-+
-+	local function updatePositions(size, position)
-+		positions.topLeft = position
-+		positions.topRight = position + Vector2.new(size.X, 0)
-+		positions.bottomRight = position + size
-+	end
-+
-+	local function render()
-+		local camera = game:GetService("Workspace").CurrentCamera
-+		local cameraTransform = if camera then camera.CFrame else CFrame.identity
-+
-+		local topLeft = positions.topLeft
-+		local topRight = positions.topRight
-+		local bottomRight = positions.bottomRight
-+
-+		local topLeft3D = viewportPointToWorld(topLeft, distance)
-+		local topRight3D = viewportPointToWorld(topRight, distance)
-+		local bottomRight3D = viewportPointToWorld(bottomRight, distance)
-+
-+		local width = (topRight3D - topLeft3D).Magnitude
-+		local height = (topRight3D - bottomRight3D).Magnitude
-+
-+		model.CFrame =
-+			CFrame.fromMatrix((topLeft3D + bottomRight3D) / 2, cameraTransform.XVector, cameraTransform.YVector, cameraTransform.ZVector)
-+
-+		if mesh then
-+			mesh.Scale = Vector3.new(width, height, 0)
-+		end
-+	end
-+
-+	local function onChange(rbx)
-+		local offset = getOffset()
-+		local size = rbx.AbsoluteSize - Vector2.new(offset, offset)
-+		local position = rbx.AbsolutePosition + Vector2.new(offset / 2, offset / 2)
-+
-+		updatePositions(size, position)
-+		task.spawn(render)
-+	end
-+
-+	local function renderOnChange()
-+		local camera = game:GetService("Workspace").CurrentCamera
-+		if not camera then
-+			return
-+		end
-+
-+		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("CFrame"):Connect(render)
-+		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(render)
-+		cleanups[#cleanups + 1] = camera:GetPropertyChangedSignal("FieldOfView"):Connect(render)
-+		task.spawn(render)
-+	end
-+
-+	model.Destroying:Connect(function()
-+		for _, item in cleanups do
-+			pcall(function()
-+				item:Disconnect()
-+			end)
-+		end
-+	end)
-+
-+	renderOnChange()
-+
-+	return onChange, model
-+end
-+
-+return function(distance)
-+	local Blur = {}
-+	local onChange, model = createAcrylicBlur(distance)
-+	local connections = {}
-+
-+	local comp = Creator.New("Frame", {
-+		BackgroundTransparency = 1,
-+		Size = UDim2.fromScale(1, 1),
-+	})
-+
-+	local function connect(signal, callback)
-+		local connection = signal:Connect(callback)
-+		table.insert(connections, connection)
-+		return connection
-+	end
-+
-+	connect(comp:GetPropertyChangedSignal("AbsolutePosition"), function()
-+		if onChange then
-+			pcall(onChange, comp)
-+		end
-+	end)
-+
-+	connect(comp:GetPropertyChangedSignal("AbsoluteSize"), function()
-+		if onChange then
-+			pcall(onChange, comp)
-+		end
-+	end)
-+
-+	Blur.AddParent = function(Parent)
-+		if not model or not Parent then
-+			return
-+		end
-+		connect(Parent:GetPropertyChangedSignal("Visible"), function()
-+			Blur.SetVisibility(Parent.Visible)
-+		end)
-+		model.Color = Parent.BackgroundColor3
-+		connect(Parent:GetPropertyChangedSignal("BackgroundColor3"), function()
-+			if model and model.Parent then
-+				model.Color = Parent.BackgroundColor3
-+			end
-+		end)
-+	end
-+
-+	Blur.SetVisibility = function(Value)
-+		pcall(function()
-+			model.Transparency = Value and 0.98 or 1
-+		end)
-+	end
-+
-+	Blur.Frame = comp
-+	Blur.Model = model
-+
-+	comp.Destroying:Connect(function()
-+		for _, connection in ipairs(connections) do
-+			connection:Disconnect()
-+		end
-+		table.clear(connections)
-+		if model and model.Parent then
-+			model:Destroy()
-+		end
-+	end)
-+
-+	return Blur
-+end
---- a/README.md
-+++ b/README.md
-@@ -1,9 +1,24 @@
--> [!IMPORTANT]  
--> Our Discord Server Got Nuked Recently! If you were in it, please join back, we are sorry for the inconvenience caused.  
--> Nuked by @skid_for_life on discord. Please spread this information!
--
--[![starlight](https://raw.githubusercontent.com/Nebula-Softworks/Documentation/refs/heads/master/docs/img/starlight/banner.png)](https://dsc.gg/nebulasoftworks)
--
--### [Documentation And Example](https://docs.nebulasoftworks.xyz/starlight)
--[![starlight](https://raw.githubusercontent.com/Nebula-Softworks/Starlight-Interface-Suite/refs/heads/master/Starlight%20ad.png)](https://dsc.gg/nebulasoftworks)
--> Maybe Star The Repo?
-+# Starlight Interface Suite
-+
-+Starlight is a model-based Roblox Luau UI library by Nebula Softworks.
-+
-+- Source release: `Prerelease Beta 5.03Meow`
-+- Expected interface model build: `B5B9`
-+- Main source: [`Source.lua`](Source.lua)
-+
-+## Documentation
-+
-+Start with [`DEVELOPER_GUIDE.md`](DEVELOPER_GUIDE.md) for the architecture, environment requirements, full active API reference, configuration system, Acrylic module, implementation examples, and testing notes.
-+
-+See [`OPTIMIZATION_NOTES.md`](OPTIMIZATION_NOTES.md) for the source edits applied in this copy, issues identified but not changed, and the required runtime test plan.
-+
-+## Important packaging note
-+
-+The supplied ZIP does not contain the main `Starlight V2` interface model or the Studio dependencies `ReplicatedStorage.NebulaIcons` and `ReplicatedStorage.AcrylicBundled` expected by `Source.lua`. The Acrylic source, generated bundle, and deployed hosted module are separate artifacts. See the developer guide before attempting to run or modify this archive.
-+
-+## Project links
-+
-+- [Nebula Softworks Starlight repository](https://github.com/Nebula-Softworks/Starlight-Interface-Suite)
-+- [Starlight documentation](https://docs.nebulasoftworks.xyz/starlight)
-+
-+See [`LICENSE`](LICENSE) and [`Modules/Acrylic/README.md`](Modules/Acrylic/README.md) for licensing and Acrylic attribution information.

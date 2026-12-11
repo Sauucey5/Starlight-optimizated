@@ -163,6 +163,16 @@ local Box = Tab:CreateGroupbox({
 | `Tab:CreateGroupbox(GroupboxSettings, GroupIndex)` | Adds a groupbox. |
 | `Tab:Set(NewTabSettings)` | Replaces the tab's settings and updates its button label. |
 | `Tab:Destroy()` | Removes the tab's page and button. |
+| `Tab:BuildThemeGroupbox(Column, Style, ButtonsCentered)` | Adds a ready-made theme picker, editor, and theme save/load UI. |
+| `Tab:BuildConfigGroupbox(Column, Style, ButtonsCentered)` | Adds a ready-made config create/load/save/delete/autoload UI. Shows a notice in Studio or when file functions are missing. |
+
+### The Index argument
+
+Constructors for tabs, groupboxes, and most elements take an optional **Index** string after the settings table, for example `CreateTab(settings, "main")` or `CreateToggle(settings, "esp")`. Starlight stores each object under that key in `Window.TabSections[...].Tabs[...].Groupboxes[...].Elements[...]`.
+
+- Config files save each element under the dotted path of these keys, so renaming an Index orphans its saved value.
+- Two objects with the same Index in the same parent overwrite each other.
+- `CreateSwitch`, `CreateCheckbox`, `CreatePrimaryButton`, and `CreateSecondaryButton` take no Index and are keyed by their `Name`. Keep those names unique inside a groupbox.
 
 ## Groupboxes
 
@@ -223,7 +233,7 @@ Both take `Name`, `Icon`, `ImageSource`, `CurrentValue` (default `false`), `Init
 | `CurrentOption` | String or array. Defaults to the first option. |
 | `MultipleOptions` | Allows more than one selection. Defaults to `false`. |
 | `Special` | `0` or `nil` for none, `1` for players, `2` for teams. |
-| `Callback` | `function(table)`. |
+| `Callback` | `function(string)` in single-select mode, `function(table)` when `MultipleOptions = true`. |
 
 ### Bind
 
@@ -364,7 +374,7 @@ Configs are stored as JSON in `Starlight Interface Suite/<RootFolder>/<ConfigFol
 
 ### What gets saved
 
-Only fields listed in each element class's whitelist are saved. Callbacks and UI metadata are not. Buttons, labels, paragraphs, and dividers have no saved state. Colour pickers store their colour as an RGB table.
+Only fields listed in each element class's whitelist are saved. Callbacks and UI metadata are not. Buttons (including primary and secondary), labels, paragraphs, and dividers have no saved state. Switches and checkboxes save `CurrentValue`. Colour pickers store their colour as an RGB table.
 
 Elements with `IgnoreConfig = true` are skipped.
 
@@ -431,6 +441,34 @@ end)
 | `Starlight:OnDestroy(func)` | Sets a function to run when the interface is destroyed. |
 | `Starlight:Destroy()` | Destroys the interface. |
 
+## Source.lua map
+
+Line numbers are for the current `Source.lua` (12,268 lines).
+
+| Lines | What is there |
+|---|---|
+| 1-67 | Header comment: credits, notes, meaning of `**` and `****` in settings comments. |
+| 69-1010 | Core variables, services, Acrylic loader, themes, helper tables, `Tween`, `PathCache`, `ClassInterfacer`, `ConfigMethods`. |
+| ~1230-2110 | Extensions: element search, `SetScale`, keybind conflicts, profiler, `Color.Pack`/`Unpack`, `BlurredGui`. |
+| ~2800-2950 | Interface management: loads and parents the `Starlight V2` model, build check. |
+| ~2950-3370 | `OnDestroy`, `Destroy`, show/hide, `DisableAllToggles`, `Notification`. |
+| ~3370 | `CreateWindow`, then `PromptDialog`, `CreateHomeTab`, `CreateTabSection`, `CreateTab`, `CreateGroupbox`. |
+| ~5190-9920 | Element constructors and nested `AddBind`/`AddColorPicker`/`AddDropdown`. |
+| ~9940 and ~10800 | `Tab:BuildThemeGroupbox`, `Tab:BuildConfigGroupbox`. |
+| ~11460-11800 | Config system, `SetTheme`, autoload helpers. |
+| ~11810-12190 | Studio-only demo (`Testing`). Does not run in an executor. |
+| ~12200-end | Premium helpers, then `return Starlight`. |
+
+## Bug-review fixes
+
+See `OPTIMIZATION_NOTES.md`, items 14 to 23, for the full list. The ones that change behavior:
+
+- Switch, Checkbox, PrimaryButton, and SecondaryButton now carry a `Class`, so configs save and load them without errors. Switch and checkbox save `CurrentValue`.
+- `Set({ CurrentValue = ... })` on a switch or checkbox now redraws it and fires the callback when the value changed.
+- `InitialCallback` (switch, checkbox), `SyncToggleState` (bind), and `Enter` (type 2 dialog) can now be set to `false`.
+- Renaming or destroying those four elements keeps the registry correct. A missing `Callback` no longer shows "Callback Error".
+- A missing `NebulaIcons` module no longer stops the library loading in Studio.
+
 ## Limitations
 
 - **Acrylic blur gate.** `Modules/Acrylic/src/AcrylicBlur.luau` still uses the original early-return condition. It returns when the feature gate is true, which is the opposite of `init.luau` and `CreateAcrylic.luau`. It also reads `isStudio`, which is not declared in that file. Treat Acrylic blur as unverified until this is fixed.
@@ -438,4 +476,7 @@ end)
 - **Connections.** Element methods create connections directly and do not keep a registry. `Destroy` on an element does not disconnect every listener it created.
 - **Camera.** The `Camera` reference is captured once at startup. If `CurrentCamera` changes, Acrylic and positioning logic can keep using the old one.
 - **Not tested at runtime.** The source changes listed in `OPTIMIZATION_NOTES.md` have not been checked in Studio or an executor.
+- **Studio demo.** The `Testing` block calls `NebulaIcons:GetIcon`, so it still errors in Studio without that module.
+- **Missing callbacks.** Toggle, slider, input, and button callbacks are not defaulted. Always pass a `Callback`.
+- **Planned merges.** Comments say Primary/Secondary buttons will merge into `CreateButton`, and checkbox into switch, so those names may change.
 - **Remote code.** The Acrylic module is downloaded and compiled with `loadstring` without a hash or signature check.

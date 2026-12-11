@@ -983,7 +983,16 @@ function Tween.Info(style: string?, direction: string?, time: number?)
 	return TweenInfo.new(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
 end
 
-local NebulaIcons = isStudio and require(ReplicatedStorage.NebulaIcons)
+local NebulaIcons = false
+if isStudio then
+	-- Studio-only demo dependency. Do not let a missing module stop the whole library from loading.
+	local okIcons, iconModule = pcall(function()
+		return require(ReplicatedStorage:WaitForChild("NebulaIcons", 2))
+	end)
+	if okIcons then
+		NebulaIcons = iconModule
+	end
+end
 
 local connections = {}
 
@@ -1037,6 +1046,14 @@ local ClassInterfacer = {
 	["Dropdown"] = {
 		"CurrentOption",
 	},
+	["Switch"] = {
+		"CurrentValue",
+	},
+	["Checkbox"] = {
+		"CurrentValue",
+	},
+	["PrimaryButton"] = {},
+	["SecondaryButton"] = {},
 }
 
 local ConfigMethods = {
@@ -4038,7 +4055,9 @@ function Starlight:CreateWindow(WindowSettings)
 				Action.CurrentValue = Action.CurrentValue or ""
 				Action.PlaceholderText = Action.PlaceholderText or ""
 				Action.Numeric = Action.Numeric or false
-				Action.Enter = Action.Enter or true
+				if Action.Enter == nil then
+					Action.Enter = true
+				end
 				Action.MaxCharacters = Action.MaxCharacters or -1
 				if Action.RemoveTextOnFocus == nil then
 					Action.RemoveTextOnFocus = true
@@ -5186,8 +5205,11 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					
 
 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
+					ElementSettings.Callback = ElementSettings.Callback or function() end
+					local registryKey = ElementSettings.Name
 
 					local Element = {
+						Class = "PrimaryButton",
 						Values = ElementSettings
 					}
 
@@ -5216,7 +5238,12 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						ElementSettings = NewElementSettings
 
 						Element.Values = ElementSettings
-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name] = ElementSettings
+						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
+						if registryElements[registryKey] == Element then
+							registryElements[registryKey] = nil
+						end
+						registryKey = ElementSettings.Name
+						registryElements[registryKey] = Element
 
 						Element.Instance.Name = "BUTTON_" .. ElementSettings.Name
 						Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
@@ -5227,10 +5254,13 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 							Element.Instance["PART_Backdrop"].Header.UIPadding.PaddingLeft = UDim.new(0,32)
 						end
 						Element.Instance["PART_Backdrop"].Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name].Values = ElementSettings
 					end
 
 					function Element:Destroy()
+						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
+						if registryElements[registryKey] == Element then
+							registryElements[registryKey] = nil
+						end
 						Element.Instance:Destroy()
 					end
 
@@ -5279,8 +5309,11 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 
 				function Groupbox:CreateSecondaryButton(ElementSettings) -- these will be merged in the next update where we allow style changing.
 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
+					ElementSettings.Callback = ElementSettings.Callback or function() end
+					local registryKey = ElementSettings.Name
 
 					local Element = {
+						Class = "SecondaryButton",
 						Values = ElementSettings
 					}
 
@@ -5308,7 +5341,12 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						ElementSettings = NewElementSettings
 
 						Element.Values = ElementSettings
-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name] = ElementSettings
+						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
+						if registryElements[registryKey] == Element then
+							registryElements[registryKey] = nil
+						end
+						registryKey = ElementSettings.Name
+						registryElements[registryKey] = Element
 
 						Element.Instance.Name = "BUTTON_" .. ElementSettings.Name
 						Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
@@ -5319,10 +5357,13 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 							Element.Instance["PART_Backdrop"].Header.UIPadding.PaddingLeft = UDim.new(0,32)
 						end
 						Element.Instance["PART_Backdrop"].Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name].Values = ElementSettings
 					end
 
 					function Element:Destroy()
+						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
+						if registryElements[registryKey] == Element then
+							registryElements[registryKey] = nil
+						end
 						Element.Instance:Destroy()
 					end
 
@@ -5365,10 +5406,15 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					--]]
 
 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
-					ElementSettings.InitialCallback = ElementSettings.InitialCallback or true
+					ElementSettings.Callback = ElementSettings.Callback or function() end
+					local registryKey = ElementSettings.Name
+					if ElementSettings.InitialCallback == nil then
+						ElementSettings.InitialCallback = true
+					end
 					ElementSettings.CurrentValue = ElementSettings.CurrentValue or false
 
 					local Element = {
+						Class = "Checkbox",
 						Values = ElementSettings,
 					}
 
@@ -5442,6 +5488,7 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					end)
 
 					function Element:Set(NewElementSettings)
+						local previousValue = ElementSettings.CurrentValue
 						for i,v in pairs(ElementSettings) do
 							if NewElementSettings[i] == nil then
 								NewElementSettings[i] = v
@@ -5462,10 +5509,27 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						end
 						Element.Instance.Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
 
-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name].Values = ElementSettings
+						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
+						if registryElements[registryKey] == Element then
+							registryElements[registryKey] = nil
+						end
+						registryKey = ElementSettings.Name
+						registryElements[registryKey] = Element
+						Set(ElementSettings.CurrentValue)
+						if ElementSettings.CurrentValue ~= previousValue then
+							local okSet, errSet = pcall(ElementSettings.Callback, ElementSettings.CurrentValue)
+							if not okSet then
+								warn("Starlight Interface Suite | "..tostring(ElementSettings.Name).." Callback Error")
+								print(tostring(errSet))
+							end
+						end
 					end
 
 					function Element:Destroy()
+						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
+						if registryElements[registryKey] == Element then
+							registryElements[registryKey] = nil
+						end
 						Element.Instance:Destroy()
 					end
 
@@ -5488,10 +5552,15 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					]]
 
 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
-					ElementSettings.InitialCallback = ElementSettings.InitialCallback or true
+					ElementSettings.Callback = ElementSettings.Callback or function() end
+					local registryKey = ElementSettings.Name
+					if ElementSettings.InitialCallback == nil then
+						ElementSettings.InitialCallback = true
+					end
 					ElementSettings.CurrentValue = ElementSettings.CurrentValue or false
 
 					local Element = {
+						Class = "Switch",
 						Values = ElementSettings,
 					}
 
@@ -5565,6 +5634,7 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					end)
 
 					function Element:Set(NewElementSettings)
+						local previousValue = ElementSettings.CurrentValue
 						for i,v in pairs(ElementSettings) do
 							if NewElementSettings[i] == nil then
 								NewElementSettings[i] = v
@@ -5585,10 +5655,27 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						end
 						Element.Instance.Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
 
-						Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements[ElementSettings.Name].Values = ElementSettings
+						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
+						if registryElements[registryKey] == Element then
+							registryElements[registryKey] = nil
+						end
+						registryKey = ElementSettings.Name
+						registryElements[registryKey] = Element
+						Set(ElementSettings.CurrentValue)
+						if ElementSettings.CurrentValue ~= previousValue then
+							local okSet, errSet = pcall(ElementSettings.Callback, ElementSettings.CurrentValue)
+							if not okSet then
+								warn("Starlight Interface Suite | "..tostring(ElementSettings.Name).." Callback Error")
+								print(tostring(errSet))
+							end
+						end
 					end
 
 					function Element:Destroy()
+						local registryElements = Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Elements
+						if registryElements[registryKey] == Element then
+							registryElements[registryKey] = nil
+						end
 						Element.Instance:Destroy()
 					end
 
@@ -5885,7 +5972,9 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 
 					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
 					ElementSettings.HoldToInteract = ElementSettings.HoldToInteract or false
-					ElementSettings.SyncToggleState = ElementSettings.SyncToggleState or true
+					if ElementSettings.SyncToggleState == nil then
+						ElementSettings.SyncToggleState = true
+					end
 					do
 						local userChanged = ElementSettings.ChangedCallback or function() end
 						ElementSettings.ChangedCallback = function(newKey)

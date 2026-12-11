@@ -1,6 +1,6 @@
 # Starlight — Optimization and Source Audit Notes
 
-This file summarizes the edits made to the supplied Roblox Luau UI library. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
+This file summarizes the edits made to the supplied Roblox Luau UI library. Items 1 to 11 are the first optimisation pass; items 14 to 23 are the later bug-review pass. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
 
 ## Changes applied to `Source.lua`
 
@@ -92,6 +92,57 @@ This file summarizes the edits made to the supplied Roblox Luau UI library. It a
 
 **Result:** The UI no longer reports a config as created after a failed write.
 
+## Bug-review pass (items 14 to 23)
+
+All changes are in `Source.lua`. `SOURCE_CHANGES.patch` is the full diff from the original upload to the current file.
+
+### 14. Register Switch, Checkbox, PrimaryButton, and SecondaryButton for config
+
+**Original issue:** These four elements had no `Class` and were missing from `ClassInterfacer`. Saving wrote empty, untyped entries. Every load logged "Unsupported config element class" and `ApplyConfig` always returned `false`. Switch and checkbox values were never saved.
+
+**Change:** Added `Class` to each and whitelist entries (`CurrentValue` for switch and checkbox, none for the buttons).
+
+### 15. Make Switch and Checkbox `Set` apply the value
+
+**Original issue:** `Set` updated the name and icon but never the visual state, so config loading and script updates had no effect.
+
+**Change:** `Set` now redraws the control and fires the callback when `CurrentValue` changed.
+
+### 16. Fix `x or true` option defaults
+
+**Original issue:** `InitialCallback` (switch, checkbox), `SyncToggleState` (bind), and `Enter` (type 2 dialog action) were always `true` because `false or true` is `true`.
+
+**Change:** Each defaults to `true` only when it is `nil`.
+
+### 17. Keep the element registry correct for the four elements above
+
+**Original issue:** Primary and secondary button `Set` stored the settings table in the registry instead of the element and left the old name key. Switch and checkbox `Set` indexed a key that did not exist after a rename, which errors. None removed themselves on `Destroy`.
+
+**Change:** `Set` moves the registry entry to the new name and keeps it pointing at the element. `Destroy` removes the entry.
+
+### 18. Default `Callback` for the four elements above
+
+**Original issue:** Without a `Callback`, a click ran `pcall(nil)` and flashed "Callback Error".
+
+**Change:** Default `Callback = function() end`.
+
+### 19. Do not require `NebulaIcons` unguarded in Studio
+
+**Original issue:** `require(ReplicatedStorage.NebulaIcons)` ran on load in Studio and stopped the whole library if the module was missing.
+
+**Change:** The require runs inside `pcall` with a short wait. On failure `NebulaIcons` is `false`.
+
+### 20 to 23. Review notes (no code change)
+
+- The Studio demo still calls `NebulaIcons:GetIcon` and errors without the module.
+- Toggle, slider, input, and button callbacks are not defaulted.
+- Primary and secondary buttons ignore `NotifyOnCallbackError`.
+- The `Ctrl+F` search hotkey ignores whether the key press was already handled.
+
+### About `SOURCE_CHANGES.patch`
+
+The previous patch also contained hunks for `Modules/Acrylic/src/AcrylicBlur.luau` and `README.md` that did not match the files in this archive (items 12 and 13 below were never applied). It was replaced with a `Source.lua`-only diff so it matches what is shipped.
+
 ## Changes applied to `Modules/Acrylic/src/AcrylicBlur.luau`
 
 ### 12. Acrylic feature gate and disabled-state handling (NOT applied in this archive)
@@ -147,7 +198,8 @@ Before testing, fix the Acrylic gate in `AcrylicBlur.luau` (item 12). The archiv
 
 1. Test the `getgenv` guard in Studio and executor contexts.
 2. Test normal startup with interface model build `B5B9` and the matching Acrylic bundle.
-3. Test PremiumGroup in both premium and non-premium states; verify the builder receives the Groupbox as its first argument.
+3. Save and load a config containing a switch, a checkbox, and primary and secondary buttons, then change a switch with `Set` and confirm it redraws.
+3a. Test PremiumGroup in both premium and non-premium states; verify the builder receives the Groupbox as its first argument.
 4. Save/load configs containing toggles, sliders, inputs, binds, dropdowns, and nested color pickers.
 5. Force a write failure and confirm autosave retries and the prebuilt Create Config UI does not show a false success.
 6. Test `MaxCharacters` with `-1`, `0`, `1`, and a larger value in both inputs and dialogs.
