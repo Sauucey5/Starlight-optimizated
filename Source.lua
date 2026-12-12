@@ -976,11 +976,29 @@ Starlight.CurrentTheme = deepCopy(Themes.Starlight)
 
 --//ENDSUBSECTION
 
+-- TweenInfo is immutable, so one instance per (style, direction, time) is shared by every caller.
+-- Tween.Info runs for nearly every hover, click and toggle, and used to build a new object each time.
+local TweenInfoCache = {}
 function Tween.Info(style: string?, direction: string?, time: number?)
 	style = style or "Exponential"
 	direction = direction or "Out"
 	time = time or 0.5
-	return TweenInfo.new(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
+	local byStyle = TweenInfoCache[style]
+	if not byStyle then
+		byStyle = {}
+		TweenInfoCache[style] = byStyle
+	end
+	local byDirection = byStyle[direction]
+	if not byDirection then
+		byDirection = {}
+		byStyle[direction] = byDirection
+	end
+	local info = byDirection[time]
+	if not info then
+		info = TweenInfo.new(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
+		byDirection[time] = info
+	end
+	return info
 end
 
 local NebulaIcons = false
@@ -1152,7 +1170,11 @@ local function applyThemeBinding(object, property, themeKey)
 		})
 		return
 	end
-	object[property] = value
+	-- Skip the write when nothing changed: switching to a theme that shares colours with the old one
+	-- (or re-applying the same theme) would otherwise dirty every bound instance for no visual change.
+	if object[property] ~= value then
+		object[property] = value
+	end
 end
 
 themeEvent.Event:Connect(function()
@@ -2150,6 +2172,9 @@ local oldSizeX, oldSizeY, oldPosX, oldPosY
 
 -- Interfaces hidden via the fast path (big windows): Unhide skips the per-instance restore for these.
 local FastHidden = setmetatable({}, { __mode = "k" })
+-- Interfaces already known to be over the fast-path threshold. Windows only grow, so Hide no longer
+-- allocates a GetDescendants() table of every instance just to count it on each toggle.
+local BigInterfaces = setmetatable({}, { __mode = "k" })
 
 -- Hides the given object
 local function Hide(Interface, JustHide: boolean?, Notify: boolean?, Bind: string?)
@@ -2162,8 +2187,11 @@ local function Hide(Interface, JustHide: boolean?, Notify: boolean?, Bind: strin
 	-- Fast path: a window with hundreds of instances (every tab and element) used to get a GUID attribute
 	-- and a tween per instance on every hide, which is what made toggling the menu lag. For big
 	-- interfaces skip all of that and just hide the root after the short delay below.
-	local hideDescendants = Interface:GetDescendants()
-	local fastPath = #hideDescendants > 150
+	local hideDescendants = BigInterfaces[Interface] and {} or Interface:GetDescendants()
+	local fastPath = BigInterfaces[Interface] or #hideDescendants > 150
+	if fastPath then
+		BigInterfaces[Interface] = true
+	end
 	FastHidden[Interface] = fastPath or nil
 
 	for i, v in pairs(fastPath and {} or hideDescendants) do
@@ -4379,10 +4407,19 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 			Tab.Instances.Page.Holder.Center.Executor.Subheader.Text = "Your Executor Is Unsupported \nBy This Script."
 		end
 
-		Tab.Instances.Page.Holder.Left.Server.Subheader.Text = "Currently Playing "
-			.. MarketplaceService:GetProductInfo(game.PlaceId).Name
-		Tab.Instances.Page.Holder.Left.Server.Frame.serverregion.Text = '<font size="14" color="#FFF" weight="semibold">Region</font>\n'
-			.. Localization:GetCountryRegionForPlayerAsync(Player)
+		-- These two calls hit the network and can throw (unpublished place in Studio, HTTP failure,
+		-- rate limits). They used to run inline, delaying the whole Home tab and aborting its setup on error.
+		task.spawn(function()
+			local okInfo, info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, game.PlaceId)
+			if okInfo and info then
+				Tab.Instances.Page.Holder.Left.Server.Subheader.Text = "Currently Playing " .. tostring(info.Name)
+			end
+			local okRegion, region = pcall(Localization.GetCountryRegionForPlayerAsync, Localization, Player)
+			if okRegion then
+				Tab.Instances.Page.Holder.Left.Server.Frame.serverregion.Text = '<font size="14" color="#FFF" weight="semibold">Region</font>\n'
+					.. tostring(region)
+			end
+		end)
 		
 		Tab.Instances.Page.Holder.Left.Server.Frame.copyjoin.MouseButton1Click:Connect(function()
 			setclipboard(`game:GetService("TeleportService"):TeleportToPlaceInstance({game.PlaceId}, "{game.JobId}", game:GetService("Players").LocalPlayer)`)
@@ -4418,8 +4455,7 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 		end
 		local TimeFunction = RunService:IsRunning() and time or os.clock
 
-		local LastIteration, Start
-		local FrameUpdateTable = {}
+		local frameCount, windowStart = 0, 0
 
 		local friendsCooldown = 0
 		local function checkFriends()
@@ -4474,47 +4510,39 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 			end
 		end
 
-		local lastLabelUpdate = 0
-		local function HeartbeatUpdate()
-			LastIteration = TimeFunction()
-			for Index = #FrameUpdateTable, 1, -1 do
-				FrameUpdateTable[Index + 1] = FrameUpdateTable[Index] >= LastIteration - 1 and FrameUpdateTable[Index]
-					or nil
+		-- The old sampler shifted a ~60 entry table on every frame to count "frames in the last second".
+		-- This one only counts frames and divides by the elapsed time when the label refreshes (twice a second).
+		local serverFrame = Tab.Instances.Page.Holder.Left.Server.Frame
+		local latencyLabel, timeLabel = serverFrame.latency, serverFrame.time
+
+		local function convertToHMS(elapsed)
+			if elapsed <= 4 then
+				return "now"
+			elseif elapsed < 60 then
+				return math.floor(elapsed) .. "s"
+			elseif elapsed < 3600 then
+				return math.floor(elapsed / 60) .. "m"
+			else
+				return math.floor(elapsed / 3600) .. "h"
 			end
+		end
 
-			FrameUpdateTable[1] = LastIteration
-
-			-- Frame sampling above stays per-frame (it feeds the FPS count);
-			-- the label text only needs to refresh twice a second.
-			if LastIteration - lastLabelUpdate < 0.5 or Starlight.Minimized then
+		local function HeartbeatUpdate()
+			frameCount += 1
+			local now = TimeFunction()
+			local elapsed = now - windowStart
+			if elapsed < 0.5 or Starlight.Minimized then
 				return
 			end
-			lastLabelUpdate = LastIteration
+			local fps = math.floor(frameCount / elapsed)
+			frameCount, windowStart = 0, now
 
-			Tab.Instances.Page.Holder.Left.Server.Frame.latency.Text =
-				`<font size="14" color="#FFF" weight="semibold">Latency</font>\n{tostring(
-					math.floor(
-						TimeFunction() - Start >= 1 and #FrameUpdateTable
-						or #FrameUpdateTable / (TimeFunction() - Start)
-					)
-				)} FPS\n{getPing()}ms`
-
-			local function convertToHMS(elapsed)
-				if elapsed <= 4 then
-					return "now"
-				elseif elapsed < 60 then
-					return math.floor(elapsed) .. "s"
-				elseif elapsed < 3600 then
-					return math.floor(elapsed / 60) .. "m"
-				else
-					return math.floor(elapsed / 3600) .. "h"
-				end
-			end
-
-			Tab.Instances.Page.Holder.Left.Server.Frame.time.Text = '<font size="14" color="#FFF" weight="semibold">Players</font>\n'
+			latencyLabel.Text =
+				`<font size="14" color="#FFF" weight="semibold">Latency</font>\n{fps} FPS\n{getPing()}ms`
+			timeLabel.Text = '<font size="14" color="#FFF" weight="semibold">Players</font>\n'
 				.. convertToHMS(time())
 		end
-		
+
 		if TabSettings.Changelog[1] then
 			Tab.Instances.Page.Holder.Center.Changelog.latest.Visible = true
 			Tab.Instances.Page.Holder.Center.Changelog.latest.Header.Text = TabSettings.Changelog[1].Title
@@ -4522,8 +4550,15 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 			Tab.Instances.Page.Holder.Center.Changelog.latest.desc.Text = TabSettings.Changelog[1].Description
 		end
 
-		checkFriends()
-		Start = TimeFunction()
+		-- Friend lists are paginated network requests; run them in the background and never let a failure
+		-- stop the rest of the Home tab from finishing its setup.
+		task.spawn(function()
+			local ok, err = pcall(checkFriends)
+			if not ok then
+				warn(`Starlight | friends panel unavailable: {tostring(err)}`)
+			end
+		end)
+		windowStart = TimeFunction()
 		connections.__fpscheck = RunService.Heartbeat:Connect(HeartbeatUpdate)
 
 		ThemeMethods.bindTheme(Tab.Instances.Button, "BackgroundColor3", "Backgrounds.Dark")

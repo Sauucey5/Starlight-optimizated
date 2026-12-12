@@ -1,6 +1,6 @@
 # Starlight — Optimization and Source Audit Notes
 
-This file summarizes the edits made to the supplied Roblox Luau UI library. Items 1 to 11 are the first optimisation pass, items 14 to 23 are the later bug-review pass, and items 12 and 13 cover the Acrylic module. Items 24 to 32 are a third pass that used the Luau compiler and analyzer. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
+This file summarizes the edits made to the supplied Roblox Luau UI library. Items 1 to 11 are the first optimisation pass, items 14 to 23 are the later bug-review pass, and items 12 and 13 cover the Acrylic module. Items 24 to 32 are a third pass that used the Luau compiler and analyzer. Items 33 to 38 are a performance pass. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
 
 ## Changes applied to `Source.lua`
 
@@ -187,6 +187,59 @@ This pass ran `luau-compile` and `luau-analyze` over `Source.lua` and the Acryli
 
 **Change:** Removed the duplicated "Interface Variables" block (the variables were declared twice and shadowed). The two "Autoload Cleared" notifications passed an unused extra argument to `string.format`.
 
+## Performance pass (items 33 to 38)
+
+These are changes made to reduce work, found by reading the per-frame and per-toggle code paths. **Nothing here was profiled.** No Roblox Studio, executor, or frame-time measurement was available, so the effect sizes below are reasoning about how much work is removed, not measured gains. The pure logic (Acrylic scheduler, `Tween.Info` cache, FPS sampler) was exercised in the Luau runtime against mock objects; the Roblox behavior was not.
+
+### 33. Acrylic: one shared render scheduler (`Modules/Acrylic/src/AcrylicBlur.luau`)
+
+**Original issue:** Every blur component had its own three camera listeners (`CFrame`, `ViewportSize`, `FieldOfView`) and started a new thread for each change. One camera movement caused (components x 3) renders, a moved window rendered twice (`AbsolutePosition` and `AbsoluteSize` both fire), and hidden components kept rendering. Each render does three `ScreenPointToRay` calls plus a CFrame and mesh write.
+
+**Change:**
+- One set of camera listeners for the whole module, bound when the first component is created and removed when the last is destroyed. A `CurrentCamera` swap re-binds once and re-parents every model.
+- A change only marks a component dirty. All dirty components render once in a single deferred flush, so a window move or a camera move costs one render per visible component per frame.
+- `Blur.SetVisibility(false)` stops rendering for that component. `SetVisibility(true)` marks it dirty so it catches up. Components that `Source.lua` hides by writing `Model.Transparency` directly are not detected and keep rendering.
+- Public API is unchanged (`Blur.Frame`, `Blur.Model`, `Blur.AddParent`, `Blur.SetVisibility`, `Blur.Destroy`, `Blur.Enabled`). The disabled state is unchanged.
+
+**Tested with mocks:** coalescing of position and size events, camera spam, hidden skip and catch-up, camera swap, per-component destroy, last-component teardown, double destroy, re-create after teardown.
+
+**Needs hosting:** `Build.luau` was rebuilt from `src/` (the old `AcrylicBlur` body matched the old `src/` file exactly before it was replaced). Executors only get this after you host `Build.luau` (see item 13). `Acrylic.rbxm` was not regenerated.
+
+### 34. `Tween.Info` returns cached `TweenInfo` objects
+
+**Original issue:** Nearly every hover, click and toggle called `TweenInfo.new` and two enum lookups. The default `Tween(...)` call path builds it again every time.
+
+**Change:** One `TweenInfo` per (style, direction, time), kept in a nested table. `TweenInfo` values are immutable, so sharing them is safe. Verified that 5 calls with 3 distinct arguments create 3 objects and equal arguments return the same object.
+
+### 35. Theme re-apply skips unchanged properties
+
+**Change:** `applyThemeBinding` only assigns `object[property]` when the value differs. Switching themes that share colors, or re-applying the current theme, no longer writes every bound instance. Gradient bindings built from a single `Color3` still rebuild their `ColorSequence`.
+
+### 36. `Hide` no longer counts descendants on every toggle
+
+**Original issue:** Even with the fast path for windows over 150 instances, `Hide` called `GetDescendants()` (a table of every instance in the window) on each toggle only to count it.
+
+**Change:** Interfaces found to be over the threshold are remembered (weak table), and later hides skip the call. A window that is over the threshold stays on the fast path.
+
+### 37. Home tab network calls moved off the build path and protected
+
+**Original issue:** `MarketplaceService:GetProductInfo`, `GetCountryRegionForPlayerAsync`, and `checkFriends()` (`GetFriendsAsync` with pagination, plus `GetFriendsOnline`) ran inline while the Home tab was being built, with no `pcall`. They delayed the tab by the full network time, and any failure (for example `GetProductInfo` on an unpublished place in Studio, or a rate limit) raised an error that aborted the rest of the Home tab setup, including the FPS connection and theme bindings.
+
+**Change:** The place name and region run in one background task with `pcall`, and the friends panel runs in another with `pcall` and a `warn` on failure. The labels keep their default text until the data arrives.
+
+### 38. Home tab FPS sampler is O(1) per frame
+
+**Original issue:** Every `Heartbeat` the sampler shifted a table of about one second of timestamps (around 60 entries) to count frames in the last second. The label code also rebuilt `convertToHMS` on every refresh and resolved the label instances through a long path each time.
+
+**Change:** Each frame only increments a counter. Twice a second the label divides the counter by the elapsed time. The label instances are cached and `convertToHMS` is defined once. While the window is minimized the label is not written, and the first refresh after restoring shows the average over that period. `Start` is now taken before any yielding work, so the first reading is no longer skewed by the network calls.
+
+### Not optimized in this pass
+
+- Element construction still runs groupboxes in `task.spawn`, and `ThemeMethods.bindTheme` still creates one `Destroying` connection per binding.
+- The Studio `Testing` demo and the legacy `BlurredGui` string at the top of the extensions section are unchanged. The `BlurredGui` code is stored in a string and is not run by the library.
+- `Source.lua` is still one 12k line file that is compiled on every load.
+- To measure the effect, use the built-in profiler (`Starlight:ToggleProfiler()`): compare FPS and GUI instance count with Acrylic on and off, with a window open and being dragged.
+
 ### About `SOURCE_CHANGES.patch`
 
 The previous patch also contained hunks for `Modules/Acrylic/src/AcrylicBlur.luau` and `README.md` that did not match the files in this archive (the Acrylic changes in items 12 and 13 were not in the archive at that point; they are applied now). It was replaced with a `Source.lua`-only diff so it matches what is shipped.
@@ -236,6 +289,7 @@ The updated Acrylic code only takes effect once it is hosted or bundled as descr
 
 ## Recommended test order
 
+0. After hosting the new `Build.luau`: drag the window and move the camera with Acrylic on and confirm the blur follows once per frame without lag or flicker; hide and show the window and confirm the blur returns in the right place; open a colour picker and a dropdown; replace `workspace.CurrentCamera` and confirm the blur follows.
 Host or bundle the updated Acrylic module first (item 13), otherwise executors keep loading the old one.
 
 1. Test the `getgenv` guard in Studio and executor contexts.
@@ -252,4 +306,4 @@ Host or bundle the updated Acrylic module first (item 13), otherwise executors k
 
 ## Verification statement
 
-Items 1 to 23 were static source-level changes made without a compiler. Items 24 to 32 were checked with `luau-compile` (no syntax errors) and `luau-analyze`. No Roblox Studio session, executor session, or live game test was available in any pass. The edits have not been runtime-certified. Verify the resulting project in the target Roblox environment before publishing it.
+Items 1 to 23 were static source-level changes made without a compiler. Items 24 to 38 were checked with `luau-compile` (no syntax errors) and `luau-analyze`, and the pure logic of items 33, 34 and 38 was run in the Luau runtime against mock objects. None of the performance changes were measured. No Roblox Studio session, executor session, or live game test was available in any pass. The edits have not been runtime-certified. Verify the resulting project in the target Roblox environment before publishing it.

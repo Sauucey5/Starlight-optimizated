@@ -1,5 +1,5 @@
 --- a/Source.lua	2026-12-12 07:25:26.806856230 +0000
-+++ b/Source.lua	2026-12-12 07:25:26.808105400 +0000
++++ b/Source.lua	2026-12-12 07:38:04.315934471 +0000
 @@ -124,7 +124,8 @@
  local CoreGui = GetService("CoreGui")
  local InputManager
@@ -10,11 +10,36 @@
  	InputManager = GetService("VirtualInputManager")
  end
  
-@@ -982,10 +983,27 @@
- 	return TweenInfo.new(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
- end
+@@ -975,17 +976,52 @@
  
--local NebulaIcons = isStudio and require(ReplicatedStorage.NebulaIcons)
+ --//ENDSUBSECTION
+ 
++-- TweenInfo is immutable, so one instance per (style, direction, time) is shared by every caller.
++-- Tween.Info runs for nearly every hover, click and toggle, and used to build a new object each time.
++local TweenInfoCache = {}
+ function Tween.Info(style: string?, direction: string?, time: number?)
+ 	style = style or "Exponential"
+ 	direction = direction or "Out"
+ 	time = time or 0.5
+-	return TweenInfo.new(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
++	local byStyle = TweenInfoCache[style]
++	if not byStyle then
++		byStyle = {}
++		TweenInfoCache[style] = byStyle
++	end
++	local byDirection = byStyle[direction]
++	if not byDirection then
++		byDirection = {}
++		byStyle[direction] = byDirection
++	end
++	local info = byDirection[time]
++	if not info then
++		info = TweenInfo.new(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
++		byDirection[time] = info
++	end
++	return info
++end
++
 +local NebulaIcons = false
 +if isStudio then
 +	-- Studio-only demo dependency. Do not let a missing module stop the whole library from loading.
@@ -24,8 +49,10 @@
 +	if okIcons then
 +		NebulaIcons = iconModule
 +	end
-+end
+ end
  
+-local NebulaIcons = isStudio and require(ReplicatedStorage.NebulaIcons)
+-
  local connections = {}
  
 +-- Keep the Camera upvalue valid when the game swaps workspace.CurrentCamera.
@@ -39,7 +66,7 @@
  --// ENDSECTION
  
  --// SECTION : Methods
-@@ -1036,42 +1054,59 @@
+@@ -1036,42 +1072,59 @@
  	["Dropdown"] = {
  		"CurrentOption",
  	},
@@ -124,7 +151,20 @@
  	end,
  	UpdateOld = function(oldPath, newPath)
  		local list = listfiles(oldPath) or {}
-@@ -1669,7 +1704,8 @@
+@@ -1117,7 +1170,11 @@
+ 		})
+ 		return
+ 	end
+-	object[property] = value
++	-- Skip the write when nothing changed: switching to a theme that shares colours with the old one
++	-- (or re-applying the same theme) would otherwise dirty every bound instance for no visual change.
++	if object[property] ~= value then
++		object[property] = value
++	end
+ end
+ 
+ themeEvent.Event:Connect(function()
+@@ -1669,7 +1726,8 @@
  
  connections.__searchHotkey = UserInputService.InputBegan:Connect(function(input, processed)
  	if
@@ -134,7 +174,31 @@
  		and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl))
  		and Starlight.Window
  		and not Starlight.Minimized
-@@ -2883,17 +2919,6 @@
+@@ -2114,6 +2172,9 @@
+ 
+ -- Interfaces hidden via the fast path (big windows): Unhide skips the per-instance restore for these.
+ local FastHidden = setmetatable({}, { __mode = "k" })
++-- Interfaces already known to be over the fast-path threshold. Windows only grow, so Hide no longer
++-- allocates a GetDescendants() table of every instance just to count it on each toggle.
++local BigInterfaces = setmetatable({}, { __mode = "k" })
+ 
+ -- Hides the given object
+ local function Hide(Interface, JustHide: boolean?, Notify: boolean?, Bind: string?)
+@@ -2126,8 +2187,11 @@
+ 	-- Fast path: a window with hundreds of instances (every tab and element) used to get a GUID attribute
+ 	-- and a tween per instance on every hide, which is what made toggling the menu lag. For big
+ 	-- interfaces skip all of that and just hide the root after the short delay below.
+-	local hideDescendants = Interface:GetDescendants()
+-	local fastPath = #hideDescendants > 150
++	local hideDescendants = BigInterfaces[Interface] and {} or Interface:GetDescendants()
++	local fastPath = BigInterfaces[Interface] or #hideDescendants > 150
++	if fastPath then
++		BigInterfaces[Interface] = true
++	end
+ 	FastHidden[Interface] = fastPath or nil
+ 
+ 	for i, v in pairs(fastPath and {} or hideDescendants) do
+@@ -2883,17 +2947,6 @@
  
  local GUICanvasSize = { X = Camera.ViewportSize.X, Y = Camera.ViewportSize.Y - GuiInset }
  
@@ -152,7 +216,7 @@
  --// ENDSUBSECTION
  
  if UserInputService.TouchEnabled then
-@@ -4028,7 +4053,9 @@
+@@ -4028,7 +4081,9 @@
  				Action.CurrentValue = Action.CurrentValue or ""
  				Action.PlaceholderText = Action.PlaceholderText or ""
  				Action.Numeric = Action.Numeric or false
@@ -163,7 +227,7 @@
  				Action.MaxCharacters = Action.MaxCharacters or -1
  				if Action.RemoveTextOnFocus == nil then
  					Action.RemoveTextOnFocus = true
-@@ -4095,12 +4122,13 @@
+@@ -4095,12 +4150,13 @@
  				end
  
  				ActionInput.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
@@ -182,7 +246,133 @@
  				end)
  
  				ActionInput.PART_Input.PlaceholderText = Action.PlaceholderText or ""
-@@ -4575,10 +4603,22 @@
+@@ -4351,10 +4407,19 @@
+ 			Tab.Instances.Page.Holder.Center.Executor.Subheader.Text = "Your Executor Is Unsupported \nBy This Script."
+ 		end
+ 
+-		Tab.Instances.Page.Holder.Left.Server.Subheader.Text = "Currently Playing "
+-			.. MarketplaceService:GetProductInfo(game.PlaceId).Name
+-		Tab.Instances.Page.Holder.Left.Server.Frame.serverregion.Text = '<font size="14" color="#FFF" weight="semibold">Region</font>\n'
+-			.. Localization:GetCountryRegionForPlayerAsync(Player)
++		-- These two calls hit the network and can throw (unpublished place in Studio, HTTP failure,
++		-- rate limits). They used to run inline, delaying the whole Home tab and aborting its setup on error.
++		task.spawn(function()
++			local okInfo, info = pcall(MarketplaceService.GetProductInfo, MarketplaceService, game.PlaceId)
++			if okInfo and info then
++				Tab.Instances.Page.Holder.Left.Server.Subheader.Text = "Currently Playing " .. tostring(info.Name)
++			end
++			local okRegion, region = pcall(Localization.GetCountryRegionForPlayerAsync, Localization, Player)
++			if okRegion then
++				Tab.Instances.Page.Holder.Left.Server.Frame.serverregion.Text = '<font size="14" color="#FFF" weight="semibold">Region</font>\n'
++					.. tostring(region)
++			end
++		end)
+ 		
+ 		Tab.Instances.Page.Holder.Left.Server.Frame.copyjoin.MouseButton1Click:Connect(function()
+ 			setclipboard(`game:GetService("TeleportService"):TeleportToPlaceInstance({game.PlaceId}, "{game.JobId}", game:GetService("Players").LocalPlayer)`)
+@@ -4390,8 +4455,7 @@
+ 		end
+ 		local TimeFunction = RunService:IsRunning() and time or os.clock
+ 
+-		local LastIteration, Start
+-		local FrameUpdateTable = {}
++		local frameCount, windowStart = 0, 0
+ 
+ 		local friendsCooldown = 0
+ 		local function checkFriends()
+@@ -4446,47 +4510,39 @@
+ 			end
+ 		end
+ 
+-		local lastLabelUpdate = 0
+-		local function HeartbeatUpdate()
+-			LastIteration = TimeFunction()
+-			for Index = #FrameUpdateTable, 1, -1 do
+-				FrameUpdateTable[Index + 1] = FrameUpdateTable[Index] >= LastIteration - 1 and FrameUpdateTable[Index]
+-					or nil
+-			end
+-
+-			FrameUpdateTable[1] = LastIteration
++		-- The old sampler shifted a ~60 entry table on every frame to count "frames in the last second".
++		-- This one only counts frames and divides by the elapsed time when the label refreshes (twice a second).
++		local serverFrame = Tab.Instances.Page.Holder.Left.Server.Frame
++		local latencyLabel, timeLabel = serverFrame.latency, serverFrame.time
+ 
+-			-- Frame sampling above stays per-frame (it feeds the FPS count);
+-			-- the label text only needs to refresh twice a second.
+-			if LastIteration - lastLabelUpdate < 0.5 or Starlight.Minimized then
+-				return
++		local function convertToHMS(elapsed)
++			if elapsed <= 4 then
++				return "now"
++			elseif elapsed < 60 then
++				return math.floor(elapsed) .. "s"
++			elseif elapsed < 3600 then
++				return math.floor(elapsed / 60) .. "m"
++			else
++				return math.floor(elapsed / 3600) .. "h"
+ 			end
+-			lastLabelUpdate = LastIteration
+-
+-			Tab.Instances.Page.Holder.Left.Server.Frame.latency.Text =
+-				`<font size="14" color="#FFF" weight="semibold">Latency</font>\n{tostring(
+-					math.floor(
+-						TimeFunction() - Start >= 1 and #FrameUpdateTable
+-						or #FrameUpdateTable / (TimeFunction() - Start)
+-					)
+-				)} FPS\n{getPing()}ms`
++		end
+ 
+-			local function convertToHMS(elapsed)
+-				if elapsed <= 4 then
+-					return "now"
+-				elseif elapsed < 60 then
+-					return math.floor(elapsed) .. "s"
+-				elseif elapsed < 3600 then
+-					return math.floor(elapsed / 60) .. "m"
+-				else
+-					return math.floor(elapsed / 3600) .. "h"
+-				end
++		local function HeartbeatUpdate()
++			frameCount += 1
++			local now = TimeFunction()
++			local elapsed = now - windowStart
++			if elapsed < 0.5 or Starlight.Minimized then
++				return
+ 			end
++			local fps = math.floor(frameCount / elapsed)
++			frameCount, windowStart = 0, now
+ 
+-			Tab.Instances.Page.Holder.Left.Server.Frame.time.Text = '<font size="14" color="#FFF" weight="semibold">Players</font>\n'
++			latencyLabel.Text =
++				`<font size="14" color="#FFF" weight="semibold">Latency</font>\n{fps} FPS\n{getPing()}ms`
++			timeLabel.Text = '<font size="14" color="#FFF" weight="semibold">Players</font>\n'
+ 				.. convertToHMS(time())
+ 		end
+-		
++
+ 		if TabSettings.Changelog[1] then
+ 			Tab.Instances.Page.Holder.Center.Changelog.latest.Visible = true
+ 			Tab.Instances.Page.Holder.Center.Changelog.latest.Header.Text = TabSettings.Changelog[1].Title
+@@ -4494,8 +4550,15 @@
+ 			Tab.Instances.Page.Holder.Center.Changelog.latest.desc.Text = TabSettings.Changelog[1].Description
+ 		end
+ 
+-		checkFriends()
+-		Start = TimeFunction()
++		-- Friend lists are paginated network requests; run them in the background and never let a failure
++		-- stop the rest of the Home tab from finishing its setup.
++		task.spawn(function()
++			local ok, err = pcall(checkFriends)
++			if not ok then
++				warn(`Starlight | friends panel unavailable: {tostring(err)}`)
++			end
++		end)
++		windowStart = TimeFunction()
+ 		connections.__fpscheck = RunService.Heartbeat:Connect(HeartbeatUpdate)
+ 
+ 		ThemeMethods.bindTheme(Tab.Instances.Button, "BackgroundColor3", "Backgrounds.Dark")
+@@ -4575,10 +4638,22 @@
  		--// SUBSECTION : User Methods
  
  		function TabSection:Set(NewName)
@@ -205,7 +395,7 @@
  		end
  
  		function TabSection:Destroy()
-@@ -5087,6 +5127,13 @@
+@@ -5087,6 +5162,13 @@
  				]]
  
  				function Groupbox:Set(NewGroupboxSettings)
@@ -219,7 +409,7 @@
  					local oldInstance = Groupbox.Instance
  
  					if NewGroupboxSettings.Style == 1 then
-@@ -5124,6 +5171,8 @@
+@@ -5124,6 +5206,8 @@
  					Groupbox.Instance.Name = "GROUPBOX_" .. GroupIndex
  					Groupbox.Instance.Parent = Tab.Instances.Page["Column_" .. NewGroupboxSettings.Column]
  
@@ -228,7 +418,7 @@
  					Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Values =
  						NewGroupboxSettings
  				end
-@@ -5154,8 +5203,11 @@
+@@ -5154,8 +5238,11 @@
  					
  
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
@@ -240,7 +430,7 @@
  						Values = ElementSettings
  					}
  
-@@ -5184,7 +5236,12 @@
+@@ -5184,7 +5271,12 @@
  						ElementSettings = NewElementSettings
  
  						Element.Values = ElementSettings
@@ -254,7 +444,7 @@
  
  						Element.Instance.Name = "BUTTON_" .. ElementSettings.Name
  						Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
-@@ -5195,10 +5252,13 @@
+@@ -5195,10 +5287,13 @@
  							Element.Instance["PART_Backdrop"].Header.UIPadding.PaddingLeft = UDim.new(0,32)
  						end
  						Element.Instance["PART_Backdrop"].Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
@@ -269,7 +459,7 @@
  						Element.Instance:Destroy()
  					end
  
-@@ -5247,8 +5307,11 @@
+@@ -5247,8 +5342,11 @@
  
  				function Groupbox:CreateSecondaryButton(ElementSettings) -- these will be merged in the next update where we allow style changing.
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
@@ -281,7 +471,7 @@
  						Values = ElementSettings
  					}
  
-@@ -5276,7 +5339,12 @@
+@@ -5276,7 +5374,12 @@
  						ElementSettings = NewElementSettings
  
  						Element.Values = ElementSettings
@@ -295,7 +485,7 @@
  
  						Element.Instance.Name = "BUTTON_" .. ElementSettings.Name
  						Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
-@@ -5287,10 +5355,13 @@
+@@ -5287,10 +5390,13 @@
  							Element.Instance["PART_Backdrop"].Header.UIPadding.PaddingLeft = UDim.new(0,32)
  						end
  						Element.Instance["PART_Backdrop"].Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
@@ -310,7 +500,7 @@
  						Element.Instance:Destroy()
  					end
  
-@@ -5333,10 +5404,15 @@
+@@ -5333,10 +5439,15 @@
  					--]]
  
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
@@ -327,7 +517,7 @@
  						Values = ElementSettings,
  					}
  
-@@ -5410,6 +5486,7 @@
+@@ -5410,6 +5521,7 @@
  					end)
  
  					function Element:Set(NewElementSettings)
@@ -335,7 +525,7 @@
  						for i,v in pairs(ElementSettings) do
  							if NewElementSettings[i] == nil then
  								NewElementSettings[i] = v
-@@ -5430,10 +5507,27 @@
+@@ -5430,10 +5542,27 @@
  						end
  						Element.Instance.Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
  
@@ -364,7 +554,7 @@
  						Element.Instance:Destroy()
  					end
  
-@@ -5456,10 +5550,15 @@
+@@ -5456,10 +5585,15 @@
  					]]
  
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
@@ -381,7 +571,7 @@
  						Values = ElementSettings,
  					}
  
-@@ -5533,6 +5632,7 @@
+@@ -5533,6 +5667,7 @@
  					end)
  
  					function Element:Set(NewElementSettings)
@@ -389,7 +579,7 @@
  						for i,v in pairs(ElementSettings) do
  							if NewElementSettings[i] == nil then
  								NewElementSettings[i] = v
-@@ -5553,10 +5653,27 @@
+@@ -5553,10 +5688,27 @@
  						end
  						Element.Instance.Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
  
@@ -418,7 +608,7 @@
  						Element.Instance:Destroy()
  					end
  
-@@ -5853,7 +5970,9 @@
+@@ -5853,7 +6005,9 @@
  
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
  					ElementSettings.HoldToInteract = ElementSettings.HoldToInteract or false
@@ -429,7 +619,7 @@
  					do
  						local userChanged = ElementSettings.ChangedCallback or function() end
  						ElementSettings.ChangedCallback = function(newKey)
-@@ -6855,8 +6974,22 @@
+@@ -6855,8 +7009,22 @@
  					}
  					]]
  
@@ -454,7 +644,7 @@
  					ElementSettings.HideMax = ElementSettings.HideMax or false
  					ElementSettings.Suffix = ElementSettings.Suffix
  						and (ElementSettings.Suffix == "%" and `{ElementSettings.Suffix}` or ` {ElementSettings.Suffix}`)
-@@ -7389,20 +7522,15 @@
+@@ -7389,20 +7557,15 @@
  						end
  
  						Element.Instance.PART_Backdrop.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
@@ -482,7 +672,7 @@
  							if not Element.Values.Enter then
  								local Success, Response = pcall(function()
  									Element.Values.Callback(Element.Values.CurrentValue)
-@@ -10397,7 +10525,7 @@
+@@ -10397,7 +10560,7 @@
  						newName.CurrentValue = string.gsub(newName.CurrentValue, "\\", " ")
  
  						if
@@ -491,7 +681,7 @@
  							or themesArray[newName.CurrentValue]
  						then
  							Starlight:Notification({
-@@ -10408,9 +10536,9 @@
+@@ -10408,9 +10571,9 @@
  							return
  						end
  
@@ -504,7 +694,7 @@
  							end
  
  							local fullPath = `{themesPath}/{newName.CurrentValue}{Starlight.FileSystem.FileExtension}`
-@@ -10421,12 +10549,17 @@
+@@ -10421,12 +10584,17 @@
  							end
  
  							writefile(fullPath, encoded)
@@ -523,7 +713,7 @@
  							})
  							return
  						end
-@@ -10526,9 +10659,9 @@
+@@ -10526,9 +10694,9 @@
  							return
  						end
  
@@ -536,7 +726,7 @@
  							end
  
  							local fullPath = `{themesPath}/{newThemeToApply}{Starlight.FileSystem.FileExtension}`
-@@ -10539,12 +10672,17 @@
+@@ -10539,12 +10707,17 @@
  							end
  
  							writefile(fullPath, encoded)
@@ -555,7 +745,7 @@
  							})
  							return
  						end
-@@ -10608,7 +10746,7 @@
+@@ -10608,7 +10781,7 @@
  						Starlight:Notification({
  							Title = "Autoload Cleared",
  							Icon = 6026568227,
@@ -564,7 +754,7 @@
  						})
  					end,
  				}, "clearautoload")
-@@ -10754,8 +10892,9 @@
+@@ -10754,8 +10927,9 @@
  							Starlight:Notification({
  								Title = "Configuration Error",
  								Icon = 6031071057,
@@ -575,7 +765,7 @@
  						end
  
  						Starlight:Notification({
-@@ -10942,7 +11081,7 @@
+@@ -10942,7 +11116,7 @@
  						Starlight:Notification({
  							Title = "Autoload Cleared",
  							Icon = 6026568227,
@@ -584,7 +774,7 @@
  						})
  					end,
  					Style = 2,
-@@ -11418,7 +11557,11 @@
+@@ -11418,7 +11592,11 @@
  
  								table.insert(
  									data.objects,
@@ -597,7 +787,7 @@
  								)
  							end
  						end
-@@ -11445,26 +11588,51 @@
+@@ -11445,26 +11623,51 @@
  		return false, "Unable to decode JSON data."
  	end
  
@@ -658,7 +848,7 @@
  
  	local fullPath = `{path}{file}{Starlight.FileSystem.FileExtension}`
  
-@@ -11473,25 +11641,38 @@
+@@ -11473,25 +11676,38 @@
  		return false, encoded
  	end
  
@@ -700,7 +890,7 @@
  end
  
  -- Copies the current config to the clipboard (when the executor supports setclipboard) and returns it.
-@@ -11520,6 +11701,9 @@
+@@ -11520,6 +11736,9 @@
  	if isStudio or not writefile then
  		return false, "Config system unavailable."
  	end
@@ -710,7 +900,7 @@
  	autosaveToken += 1
  	local token = autosaveToken
  	interval = math.max(tonumber(interval) or 30, 5)
-@@ -11533,8 +11717,16 @@
+@@ -11533,8 +11752,16 @@
  			end
  			local ok, encoded = Starlight.FileSystem:SerializeConfig()
  			if ok and encoded ~= lastSaved then
@@ -729,7 +919,7 @@
  			end
  		end
  	end)
-@@ -11546,15 +11738,15 @@
+@@ -11546,15 +11773,15 @@
  end
  
  function Starlight.FileSystem:RefreshConfigList(path)
@@ -749,7 +939,7 @@
  		}, "hdajdnj")
  		return {}
  	end
-@@ -11565,8 +11757,8 @@
+@@ -11565,8 +11792,8 @@
  	for i = 1, #list do
  		local file = list[i]
  		if file:sub(-#Starlight.FileSystem.FileExtension) == Starlight.FileSystem.FileExtension then
@@ -760,7 +950,7 @@
  
  			local char = file:sub(pos, pos)
  			while char ~= "/" and char ~= "\\" and char ~= "" do
-@@ -11594,14 +11786,14 @@
+@@ -11594,14 +11821,14 @@
  	if
  		Starlight.FileSystem.AutoloadConfigPath and isfile(Starlight.FileSystem.AutoloadConfigPath .. "autoload.txt")
  	then
@@ -777,7 +967,7 @@
  			})
  			return
  		end
-@@ -12059,35 +12251,55 @@
+@@ -12059,35 +12286,55 @@
  	return Starlight.Premium.Active == true
  end
  

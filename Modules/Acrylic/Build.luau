@@ -441,36 +441,120 @@ local function disconnectAll(list)
 	table.clear(list)
 end
 
--- Returns onChange, model, cleanup. Returns nil, nil, nil when Acrylic is disabled.
+--[[
+	Shared render scheduler.
+
+	Every blur component used to own three camera listeners and spawn a new thread for every
+	position, size or camera change, so one camera movement caused (components x 3) renders and a
+	moved window rendered twice (AbsolutePosition and AbsoluteSize both fire). Now:
+	  * there is one set of camera listeners for the whole module,
+	  * a change only marks a component dirty, and each dirty component renders once per flush,
+	  * a flush is a single deferred thread, however many changes happened that frame,
+	  * hidden components are skipped and catch up when they become visible again.
+]]
+local renderers = {} -- [render function] = model, for every live component
+local activeCount = 0
+local pending = {} -- [render function] = true while a render is wanted
+local spare = {} -- second buffer so a flush never allocates
+local flushQueued = false
+local cameraConnections = {}
+local cameraWatcher = nil
+
+local function flush()
+	flushQueued = false
+	local batch = pending
+	pending = spare
+	spare = batch
+	for render in batch do
+		batch[render] = nil
+		render()
+	end
+end
+
+local function markDirty(render)
+	pending[render] = true
+	if not flushQueued then
+		flushQueued = true
+		task.defer(flush)
+	end
+end
+
+local function markAllDirty()
+	for render in renderers do
+		pending[render] = true
+	end
+	if activeCount > 0 and not flushQueued then
+		flushQueued = true
+		task.defer(flush)
+	end
+end
+
+-- (Re)attach the shared listeners to whatever the current camera is.
+local function bindCamera()
+	disconnectAll(cameraConnections)
+	local camera = Workspace.CurrentCamera
+	if not camera or activeCount == 0 then
+		return
+	end
+	local folder = getBlurFolder()
+	if folder then
+		for _, model in renderers do
+			if model.Parent ~= folder then
+				model.Parent = folder
+			end
+		end
+	end
+	cameraConnections[1] = camera:GetPropertyChangedSignal("CFrame"):Connect(markAllDirty)
+	cameraConnections[2] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(markAllDirty)
+	cameraConnections[3] = camera:GetPropertyChangedSignal("FieldOfView"):Connect(markAllDirty)
+	markAllDirty()
+end
+
+local function register(render, model)
+	renderers[render] = model
+	activeCount += 1
+	if activeCount == 1 then
+		cameraWatcher = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
+	end
+	bindCamera()
+end
+
+local function unregister(render)
+	if renderers[render] == nil then
+		return
+	end
+	renderers[render] = nil
+	pending[render] = nil
+	activeCount -= 1
+	if activeCount <= 0 then
+		activeCount = 0
+		disconnectAll(cameraConnections)
+		if cameraWatcher then
+			cameraWatcher:Disconnect()
+			cameraWatcher = nil
+		end
+	end
+end
+
+-- Returns onChange, model, cleanup, setVisible. Returns nil when Acrylic is disabled.
 local function createAcrylicBlur(distance)
 	if not isAcrylicEnabled() then
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	end
 
 	local model = createAcrylic()
 	if not model then
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	end
 	local mesh = model:FindFirstChildWhichIsA("SpecialMesh")
 
 	distance = distance or 0.001
-	local positions = {
-		topLeft = Vector2.new(),
-		topRight = Vector2.new(),
-		bottomRight = Vector2.new(),
-	}
-	local cameraConnections = {}
-	local permanentConnections = {}
+	local topLeft, topRight, bottomRight = Vector2.zero, Vector2.zero, Vector2.zero
 	local destroyed = false
-
-	local function updatePositions(size, position)
-		positions.topLeft = position
-		positions.topRight = position + Vector2.new(size.X, 0)
-		positions.bottomRight = position + size
-	end
+	local visible = true
 
 	local function render()
-		if destroyed then
+		if destroyed or not visible then
 			return
 		end
 		local camera = Workspace.CurrentCamera
@@ -479,12 +563,9 @@ local function createAcrylicBlur(distance)
 		end
 		local cameraTransform = camera.CFrame
 
-		local topLeft3D = viewportPointToWorld(positions.topLeft, distance)
-		local topRight3D = viewportPointToWorld(positions.topRight, distance)
-		local bottomRight3D = viewportPointToWorld(positions.bottomRight, distance)
-
-		local width = (topRight3D - topLeft3D).Magnitude
-		local height = (topRight3D - bottomRight3D).Magnitude
+		local topLeft3D = viewportPointToWorld(topLeft, distance)
+		local topRight3D = viewportPointToWorld(topRight, distance)
+		local bottomRight3D = viewportPointToWorld(bottomRight, distance)
 
 		model.CFrame = CFrame.fromMatrix(
 			(topLeft3D + bottomRight3D) / 2,
@@ -494,7 +575,7 @@ local function createAcrylicBlur(distance)
 		)
 
 		if mesh then
-			mesh.Scale = Vector3.new(width, height, 0)
+			mesh.Scale = Vector3.new((topRight3D - topLeft3D).Magnitude, (topRight3D - bottomRight3D).Magnitude, 0)
 		end
 	end
 
@@ -503,56 +584,49 @@ local function createAcrylicBlur(distance)
 			return
 		end
 		local offset = getOffset()
+		local half = Vector2.new(offset / 2, offset / 2)
 		local size = rbx.AbsoluteSize - Vector2.new(offset, offset)
-		local position = rbx.AbsolutePosition + Vector2.new(offset / 2, offset / 2)
+		local position = rbx.AbsolutePosition + half
 
-		updatePositions(size, position)
-		task.spawn(render)
+		topLeft = position
+		topRight = position + Vector2.new(size.X, 0)
+		bottomRight = position + size
+		markDirty(render)
 	end
 
-	-- (Re)attach to whatever the current camera is.
-	local function bindCamera()
-		disconnectAll(cameraConnections)
-		if destroyed then
-			return
+	local function setVisible(value)
+		visible = value and true or false
+		if visible then
+			markDirty(render) -- catch up on anything that moved while hidden
 		end
-		local camera = Workspace.CurrentCamera
-		if not camera then
-			return
-		end
-		local folder = getBlurFolder()
-		if folder and model.Parent ~= folder then
-			model.Parent = folder
-		end
-		cameraConnections[#cameraConnections + 1] = camera:GetPropertyChangedSignal("CFrame"):Connect(render)
-		cameraConnections[#cameraConnections + 1] = camera:GetPropertyChangedSignal("ViewportSize"):Connect(render)
-		cameraConnections[#cameraConnections + 1] = camera:GetPropertyChangedSignal("FieldOfView"):Connect(render)
-		task.spawn(render)
 	end
 
+	local destroyingConnection
 	local function cleanup()
 		if destroyed then
 			return
 		end
 		destroyed = true
-		disconnectAll(cameraConnections)
-		disconnectAll(permanentConnections)
+		unregister(render)
+		if destroyingConnection then
+			destroyingConnection:Disconnect()
+			destroyingConnection = nil
+		end
 		pcall(function()
 			model:Destroy()
 		end)
 	end
 
-	permanentConnections[#permanentConnections + 1] =
-		Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera)
-	permanentConnections[#permanentConnections + 1] = model.Destroying:Connect(function()
-		destroyed = true
-		disconnectAll(cameraConnections)
-		disconnectAll(permanentConnections)
+	destroyingConnection = model.Destroying:Connect(function()
+		if not destroyed then
+			destroyed = true
+			unregister(render)
+		end
 	end)
 
-	bindCamera()
+	register(render, model)
 
-	return onChange, model, cleanup
+	return onChange, model, cleanup, setVisible
 end
 
 return function(distance)
@@ -560,7 +634,7 @@ return function(distance)
 	local connections = {}
 	local destroyed = false
 
-	local onChange, model, cleanupModel = createAcrylicBlur(distance)
+	local onChange, model, cleanupModel, setModelVisible = createAcrylicBlur(distance)
 	local enabled = onChange ~= nil
 	if not enabled then
 		-- Disabled: keep the same API shape. The model is an inert, unparented Part so callers that
@@ -607,6 +681,9 @@ return function(distance)
 		pcall(function()
 			model.Transparency = Value and 0.98 or 1
 		end)
+		if setModelVisible then
+			setModelVisible(Value)
+		end
 	end
 
 	-- Disconnects this component's listeners and destroys its 3D model. Also runs automatically

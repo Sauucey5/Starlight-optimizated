@@ -50,6 +50,8 @@ The library reads these optional globals before it loads. Set them with `getgenv
 
 The Acrylic module is cached at `Starlight/AcrylicModule.luau` in the executor workspace when file functions are available. Later launches compile the cached copy and skip the download. The module is compiled with `loadstring`, so the source is not verified by hash or signature.
 
+Acrylic components share one render scheduler: camera and layout changes only mark a component dirty, and each dirty component re-renders once per frame. Components that are hidden (`AcrylicPaint.SetVisibility(false)`) are skipped until they are shown again. A hidden component whose `Model.Transparency` was set directly by `Source.lua` code (colour picker, dropdown) is not detected as hidden and still renders.
+
 In Studio, Acrylic is always on and the bundled module is read. In an executor, Acrylic is on unless `NoAnticheat` is `false`, and `SecureMode` always turns it off. When it is off, `AcrylicPaint` objects still exist but their `Model` is an inert part and nothing is drawn.
 
 ## Top-level fields
@@ -144,7 +146,7 @@ local Box = Tab:CreateGroupbox({
 | Method | Description |
 |---|---|
 | `Window:CreateTabSection(Name, Visible)` | Adds a tab section. `Name` defaults to `"Empty Section"`. |
-| `Window:CreateHomeTab(TabSettings)` | Adds the home tab once per window. Later calls return without making another. Fields: `SupportedExecutors`, `UnsupportedExecutors`, `DiscordInvite`, `Changelog`, `IconStyle`. |
+| `Window:CreateHomeTab(TabSettings)` | Adds the home tab once per window. Later calls return without making another. Fields: `SupportedExecutors`, `UnsupportedExecutors`, `DiscordInvite`, `Changelog`, `IconStyle`. The place name, region and friends counts are loaded in the background and appear after the tab is shown. |
 | `Window:PromptDialog(ModalSettings)` | Shows a modal dialog. See [Dialogs](#dialogs). |
 
 ### Tab section methods
@@ -445,12 +447,12 @@ end)
 
 ## Source.lua map
 
-Line numbers are for the current `Source.lua` (12,268 lines).
+Line numbers are approximate and are for the current `Source.lua` (12,342 lines).
 
 | Lines | What is there |
 |---|---|
 | 1-67 | Header comment: credits, notes, meaning of `**` and `****` in settings comments. |
-| 69-1010 | Core variables, services, Acrylic loader, themes, helper tables, `Tween`, `PathCache`, `ClassInterfacer`, `ConfigMethods`. |
+| 69-~1030 | Core variables, services, Acrylic loader, themes, helper tables, `Tween`, `PathCache`, `ClassInterfacer`, `ConfigMethods`. |
 | ~1230-2110 | Extensions: element search, `SetScale`, keybind conflicts, profiler, `Color.Pack`/`Unpack`, `BlurredGui`. |
 | ~2800-2950 | Interface management: loads and parents the `Starlight V2` model, build check. |
 | ~2950-3370 | `OnDestroy`, `Destroy`, show/hide, `DisableAllToggles`, `Notification`. |
@@ -470,11 +472,13 @@ See `OPTIMIZATION_NOTES.md`, items 14 to 23, for the full list. The ones that ch
 - `InitialCallback` (switch, checkbox), `SyncToggleState` (bind), and `Enter` (type 2 dialog) can now be set to `false`.
 - Renaming or destroying those four elements keeps the registry correct. A missing `Callback` no longer shows "Callback Error".
 - A missing `NebulaIcons` module no longer stops the library loading in Studio.
+- Performance pass (see `OPTIMIZATION_NOTES.md`, items 33 to 38): Acrylic blur renders once per frame through one shared scheduler and skips hidden components, `Tween.Info` returns cached `TweenInfo` objects, theme changes only write properties whose value changed, hiding a large window no longer builds a descendants table each time, and the Home tab's FPS counter is O(1) per frame.
+- The Home tab's "Currently Playing" name, Region and friends counts now fill in a moment after the tab appears instead of blocking it. If the request fails (unpublished place in Studio, HTTP errors, rate limits) those labels keep their defaults and the rest of the tab still works.
 - `SaveConfig` and `LoadConfig` now return `false, message` (not a bare string) when the config system is unavailable, so callers no longer treat that as success. Config names are validated. The prebuilt theme Create and Overwrite buttons now report encode and file-system failures instead of showing success. `CreateSlider` validates `Range` and `Increment`. `Ctrl+F` search ignores key presses that the game already handled (such as typing in a chat box). The camera reference follows `CurrentCamera` changes.
 
 ## Limitations
 
-- **Acrylic needs re-hosting.** `Modules/Acrylic/` was fixed (one shared gate, per-component cleanup, camera changes), but executors download the Acrylic module from a remote host. Host the updated `Modules/Acrylic/Build.luau` and set `getgenv().StarlightAcrylicSource`, or they keep running the old module. See `OPTIMIZATION_NOTES.md`, items 12 and 13.
+- **Acrylic needs re-hosting.** `Modules/Acrylic/` was fixed (one shared gate, per-component cleanup, camera changes, one shared render scheduler), but executors download the Acrylic module from a remote host. Host the updated `Modules/Acrylic/Build.luau` and set `getgenv().StarlightAcrylicSource`, or they keep running the old module. See `OPTIMIZATION_NOTES.md`, items 12, 13 and 33.
 - **Element constructors are not all synchronous.** An element's `Instance` may not exist right after the constructor returns.
 - **Connections.** Element methods create connections directly and do not keep a registry. `Destroy` on an element does not disconnect every listener it created.
 - **Camera.** `Source.lua` now re-reads `workspace.CurrentCamera` when it changes. Window positions that were already computed are not recalculated until the window is next moved or reset.
