@@ -1,5 +1,5 @@
---- a/Source.lua	2026-12-11 15:26:37.058865864 +0800
-+++ b/Source.lua	2026-12-11 15:26:37.060082115 +0800
+--- a/Source.lua	2026-12-12 07:25:26.806856230 +0000
++++ b/Source.lua	2026-12-12 07:25:26.808105400 +0000
 @@ -124,7 +124,8 @@
  local CoreGui = GetService("CoreGui")
  local InputManager
@@ -10,7 +10,7 @@
  	InputManager = GetService("VirtualInputManager")
  end
  
-@@ -982,7 +983,16 @@
+@@ -982,10 +983,27 @@
  	return TweenInfo.new(time, Enum.EasingStyle[style], Enum.EasingDirection[direction])
  end
  
@@ -28,7 +28,18 @@
  
  local connections = {}
  
-@@ -1036,42 +1046,59 @@
++-- Keep the Camera upvalue valid when the game swaps workspace.CurrentCamera.
++connections.__cameraChanged = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
++	local newCamera = workspace.CurrentCamera
++	if newCamera then
++		Camera = newCamera
++	end
++end)
++
+ --// ENDSECTION
+ 
+ --// SECTION : Methods
+@@ -1036,42 +1054,59 @@
  	["Dropdown"] = {
  		"CurrentOption",
  	},
@@ -113,7 +124,35 @@
  	end,
  	UpdateOld = function(oldPath, newPath)
  		local list = listfiles(oldPath) or {}
-@@ -4028,7 +4055,9 @@
+@@ -1669,7 +1704,8 @@
+ 
+ connections.__searchHotkey = UserInputService.InputBegan:Connect(function(input, processed)
+ 	if
+-		input.KeyCode == Enum.KeyCode.F
++		not processed
++		and input.KeyCode == Enum.KeyCode.F
+ 		and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl))
+ 		and Starlight.Window
+ 		and not Starlight.Minimized
+@@ -2883,17 +2919,6 @@
+ 
+ local GUICanvasSize = { X = Camera.ViewportSize.X, Y = Camera.ViewportSize.Y - GuiInset }
+ 
+---// SUBSECTION : Interface Variables
+-
+-local mainWindow: Frame = StarlightUI.MainWindow
+-local Resources = StarlightUI.Resources
+-local navigation: Frame = mainWindow.Sidebar.Navigation
+-local tabs: Frame = mainWindow.Content.ContentMain.Elements
+-local Resizing = false -- Not Implemented as of Alpha Release 2
+-local ResizePos = false -- Not Implemented as of Alpha Release 2
+-
+-local GUICanvasSize = { X = Camera.ViewportSize.X, Y = Camera.ViewportSize.Y - GuiInset }
+-
+ --// ENDSUBSECTION
+ 
+ if UserInputService.TouchEnabled then
+@@ -4028,7 +4053,9 @@
  				Action.CurrentValue = Action.CurrentValue or ""
  				Action.PlaceholderText = Action.PlaceholderText or ""
  				Action.Numeric = Action.Numeric or false
@@ -124,7 +163,7 @@
  				Action.MaxCharacters = Action.MaxCharacters or -1
  				if Action.RemoveTextOnFocus == nil then
  					Action.RemoveTextOnFocus = true
-@@ -4095,12 +4124,13 @@
+@@ -4095,12 +4122,13 @@
  				end
  
  				ActionInput.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
@@ -143,7 +182,7 @@
  				end)
  
  				ActionInput.PART_Input.PlaceholderText = Action.PlaceholderText or ""
-@@ -4575,10 +4605,22 @@
+@@ -4575,10 +4603,22 @@
  		--// SUBSECTION : User Methods
  
  		function TabSection:Set(NewName)
@@ -166,7 +205,7 @@
  		end
  
  		function TabSection:Destroy()
-@@ -5087,6 +5129,13 @@
+@@ -5087,6 +5127,13 @@
  				]]
  
  				function Groupbox:Set(NewGroupboxSettings)
@@ -180,7 +219,7 @@
  					local oldInstance = Groupbox.Instance
  
  					if NewGroupboxSettings.Style == 1 then
-@@ -5124,6 +5173,8 @@
+@@ -5124,6 +5171,8 @@
  					Groupbox.Instance.Name = "GROUPBOX_" .. GroupIndex
  					Groupbox.Instance.Parent = Tab.Instances.Page["Column_" .. NewGroupboxSettings.Column]
  
@@ -189,7 +228,7 @@
  					Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex].Values =
  						NewGroupboxSettings
  				end
-@@ -5154,8 +5205,11 @@
+@@ -5154,8 +5203,11 @@
  					
  
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
@@ -201,7 +240,7 @@
  						Values = ElementSettings
  					}
  
-@@ -5184,7 +5238,12 @@
+@@ -5184,7 +5236,12 @@
  						ElementSettings = NewElementSettings
  
  						Element.Values = ElementSettings
@@ -215,7 +254,7 @@
  
  						Element.Instance.Name = "BUTTON_" .. ElementSettings.Name
  						Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
-@@ -5195,10 +5254,13 @@
+@@ -5195,10 +5252,13 @@
  							Element.Instance["PART_Backdrop"].Header.UIPadding.PaddingLeft = UDim.new(0,32)
  						end
  						Element.Instance["PART_Backdrop"].Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
@@ -230,7 +269,7 @@
  						Element.Instance:Destroy()
  					end
  
-@@ -5247,8 +5309,11 @@
+@@ -5247,8 +5307,11 @@
  
  				function Groupbox:CreateSecondaryButton(ElementSettings) -- these will be merged in the next update where we allow style changing.
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
@@ -242,7 +281,7 @@
  						Values = ElementSettings
  					}
  
-@@ -5276,7 +5341,12 @@
+@@ -5276,7 +5339,12 @@
  						ElementSettings = NewElementSettings
  
  						Element.Values = ElementSettings
@@ -256,7 +295,7 @@
  
  						Element.Instance.Name = "BUTTON_" .. ElementSettings.Name
  						Element.Instance["PART_Backdrop"].Header.Text = ElementSettings.Name
-@@ -5287,10 +5357,13 @@
+@@ -5287,10 +5355,13 @@
  							Element.Instance["PART_Backdrop"].Header.UIPadding.PaddingLeft = UDim.new(0,32)
  						end
  						Element.Instance["PART_Backdrop"].Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
@@ -271,7 +310,7 @@
  						Element.Instance:Destroy()
  					end
  
-@@ -5333,10 +5406,15 @@
+@@ -5333,10 +5404,15 @@
  					--]]
  
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
@@ -288,7 +327,7 @@
  						Values = ElementSettings,
  					}
  
-@@ -5410,6 +5488,7 @@
+@@ -5410,6 +5486,7 @@
  					end)
  
  					function Element:Set(NewElementSettings)
@@ -296,7 +335,7 @@
  						for i,v in pairs(ElementSettings) do
  							if NewElementSettings[i] == nil then
  								NewElementSettings[i] = v
-@@ -5430,10 +5509,27 @@
+@@ -5430,10 +5507,27 @@
  						end
  						Element.Instance.Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
  
@@ -325,7 +364,7 @@
  						Element.Instance:Destroy()
  					end
  
-@@ -5456,10 +5552,15 @@
+@@ -5456,10 +5550,15 @@
  					]]
  
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
@@ -342,7 +381,7 @@
  						Values = ElementSettings,
  					}
  
-@@ -5533,6 +5634,7 @@
+@@ -5533,6 +5632,7 @@
  					end)
  
  					function Element:Set(NewElementSettings)
@@ -350,7 +389,7 @@
  						for i,v in pairs(ElementSettings) do
  							if NewElementSettings[i] == nil then
  								NewElementSettings[i] = v
-@@ -5553,10 +5655,27 @@
+@@ -5553,10 +5653,27 @@
  						end
  						Element.Instance.Header.Icon.Image = ElementSettings.Icon ~= nil and "rbxassetid://" .. Element.Values.Icon or ""
  
@@ -379,7 +418,7 @@
  						Element.Instance:Destroy()
  					end
  
-@@ -5853,7 +5972,9 @@
+@@ -5853,7 +5970,9 @@
  
  					ElementSettings.ImageSource = ElementSettings.ImageSource or "Material"
  					ElementSettings.HoldToInteract = ElementSettings.HoldToInteract or false
@@ -390,7 +429,32 @@
  					do
  						local userChanged = ElementSettings.ChangedCallback or function() end
  						ElementSettings.ChangedCallback = function(newKey)
-@@ -7389,20 +7510,15 @@
+@@ -6855,8 +6974,22 @@
+ 					}
+ 					]]
+ 
+-					ElementSettings.CurrentValue = ElementSettings.CurrentValue or ElementSettings.Range[1]
+-					ElementSettings.Increment = ElementSettings.Increment or 1
++					local sliderRange = ElementSettings.Range
++					if type(sliderRange) ~= "table" or type(sliderRange[1]) ~= "number" or type(sliderRange[2]) ~= "number" then
++						error("Starlight | CreateSlider requires Range = { min, max } (numbers).", 2)
++					end
++					if sliderRange[1] >= sliderRange[2] then
++						error("Starlight | CreateSlider Range minimum must be lower than its maximum.", 2)
++					end
++
++					ElementSettings.CurrentValue = math.clamp(
++						tonumber(ElementSettings.CurrentValue) or sliderRange[1],
++						sliderRange[1],
++						sliderRange[2]
++					)
++					if type(ElementSettings.Increment) ~= "number" or ElementSettings.Increment <= 0 then
++						ElementSettings.Increment = 1
++					end
+ 					ElementSettings.HideMax = ElementSettings.HideMax or false
+ 					ElementSettings.Suffix = ElementSettings.Suffix
+ 						and (ElementSettings.Suffix == "%" and `{ElementSettings.Suffix}` or ` {ElementSettings.Suffix}`)
+@@ -7389,20 +7522,15 @@
  						end
  
  						Element.Instance.PART_Backdrop.PART_Input:GetPropertyChangedSignal("Text"):Connect(function()
@@ -418,7 +482,89 @@
  							if not Element.Values.Enter then
  								local Success, Response = pcall(function()
  									Element.Values.Callback(Element.Values.CurrentValue)
-@@ -10754,8 +10870,9 @@
+@@ -10397,7 +10525,7 @@
+ 						newName.CurrentValue = string.gsub(newName.CurrentValue, "\\", " ")
+ 
+ 						if
+-							isfile(`{themesPath}/{newName.CurrentValue}{Starlight.FileSystem.FileExtension}`)
++							(isfile and isfile(`{themesPath}/{newName.CurrentValue}{Starlight.FileSystem.FileExtension}`))
+ 							or themesArray[newName.CurrentValue]
+ 						then
+ 							Starlight:Notification({
+@@ -10408,9 +10536,9 @@
+ 							return
+ 						end
+ 
+-						local success, returned = pcall(function()
+-							if isStudio or not isfile then
+-								return "File System unavailable."
++						local callOk, success, returned = pcall(function()
++							if isStudio or not isfile or not writefile then
++								return false, "File System unavailable."
+ 							end
+ 
+ 							local fullPath = `{themesPath}/{newName.CurrentValue}{Starlight.FileSystem.FileExtension}`
+@@ -10421,12 +10549,17 @@
+ 							end
+ 
+ 							writefile(fullPath, encoded)
++							return true
+ 						end)
++						if not callOk then
++							returned = success
++							success = false
++						end
+ 						if not success then
+ 							Starlight:Notification({
+ 								Title = "Theme Error",
+ 								Icon = 6031071057,
+-								Content = "Unable to save Theme, return error: " .. returned,
++								Content = "Unable to save Theme, return error: " .. tostring(returned),
+ 							})
+ 							return
+ 						end
+@@ -10526,9 +10659,9 @@
+ 							return
+ 						end
+ 
+-						local success, returned = pcall(function()
+-							if isStudio or not isfile then
+-								return "File System unavailable."
++						local callOk, success, returned = pcall(function()
++							if isStudio or not isfile or not writefile then
++								return false, "File System unavailable."
+ 							end
+ 
+ 							local fullPath = `{themesPath}/{newThemeToApply}{Starlight.FileSystem.FileExtension}`
+@@ -10539,12 +10672,17 @@
+ 							end
+ 
+ 							writefile(fullPath, encoded)
++							return true
+ 						end)
++						if not callOk then
++							returned = success
++							success = false
++						end
+ 						if not success then
+ 							Starlight:Notification({
+ 								Title = "Theme Error",
+ 								Icon = 6031071057,
+-								Content = "Unable to overwrite theme, return error: " .. returned,
++								Content = "Unable to overwrite theme, return error: " .. tostring(returned),
+ 							})
+ 							return
+ 						end
+@@ -10608,7 +10746,7 @@
+ 						Starlight:Notification({
+ 							Title = "Autoload Cleared",
+ 							Icon = 6026568227,
+-							Content = string.format("Disabled current autoload.", newThemeToApply),
++							Content = "Disabled current autoload.",
+ 						})
+ 					end,
+ 				}, "clearautoload")
+@@ -10754,8 +10892,9 @@
  							Starlight:Notification({
  								Title = "Configuration Error",
  								Icon = 6031071057,
@@ -429,7 +575,16 @@
  						end
  
  						Starlight:Notification({
-@@ -11418,7 +11535,11 @@
+@@ -10942,7 +11081,7 @@
+ 						Starlight:Notification({
+ 							Title = "Autoload Cleared",
+ 							Icon = 6026568227,
+-							Content = string.format("Disabled current autoload.", selectedConfig),
++							Content = "Disabled current autoload.",
+ 						})
+ 					end,
+ 					Style = 2,
+@@ -11418,7 +11557,11 @@
  
  								table.insert(
  									data.objects,
@@ -442,7 +597,7 @@
  								)
  							end
  						end
-@@ -11445,15 +11566,29 @@
+@@ -11445,26 +11588,51 @@
  		return false, "Unable to decode JSON data."
  	end
  
@@ -479,7 +634,31 @@
  	return true
  end
  
-@@ -11473,7 +11608,10 @@
++-- Config names must be plain file names; reject anything that could leave the config folder.
++local function isSafeConfigName(name)
++	return type(name) == "string"
++		and name ~= ""
++		and not name:find("[/\\]")
++		and not name:find("..", 1, true)
++end
++
+ function Starlight.FileSystem:SaveConfig(file, path)
+-	if isStudio or not isfile then
+-		return "Config system unavailable."
++	if isStudio or not isfile or not writefile then
++		return false, "Config system unavailable."
+ 	end
+ 
+ 	if not path or not file then
+ 		return false, "Please select a config file."
+ 	end
++	if not isSafeConfigName(file) then
++		return false, "Invalid config name."
++	end
+ 
+ 	local fullPath = `{path}{file}{Starlight.FileSystem.FileExtension}`
+ 
+@@ -11473,25 +11641,38 @@
  		return false, encoded
  	end
  
@@ -491,7 +670,20 @@
  	return true
  end
  
-@@ -11490,8 +11628,15 @@
+ function Starlight.FileSystem:LoadConfig(file, path)
+ 	if isStudio or not isfile then
+-		return "Config system unavailable."
++		return false, "Config system unavailable."
+ 	end
+ 
+ 	if not path or not file then
+ 		return false, "Please select a config file."
+ 	end
++	if not isSafeConfigName(file) then
++		return false, "Invalid config name."
++	end
+ 
+ 	local fullPath = `{path}{file}{Starlight.FileSystem.FileExtension}`
  	if not isfile(fullPath) then
  		return false, "Invalid file."
  	end
@@ -508,7 +700,17 @@
  end
  
  -- Copies the current config to the clipboard (when the executor supports setclipboard) and returns it.
-@@ -11533,8 +11678,16 @@
+@@ -11520,6 +11701,9 @@
+ 	if isStudio or not writefile then
+ 		return false, "Config system unavailable."
+ 	end
++	if not path or not isSafeConfigName(file) then
++		return false, "Invalid config name or path."
++	end
+ 	autosaveToken += 1
+ 	local token = autosaveToken
+ 	interval = math.max(tonumber(interval) or 30, 5)
+@@ -11533,8 +11717,16 @@
  			end
  			local ok, encoded = Starlight.FileSystem:SerializeConfig()
  			if ok and encoded ~= lastSaved then
@@ -527,7 +729,55 @@
  			end
  		end
  	end)
-@@ -12059,35 +12212,55 @@
+@@ -11546,15 +11738,15 @@
+ end
+ 
+ function Starlight.FileSystem:RefreshConfigList(path)
+-	if isStudio or not isfile then
+-		return "Config system unavailable."
++	if isStudio or not isfile or not isfolder or not listfiles then
++		return {}
+ 	end
+ 
+ 	if not isfolder(path) then
+ 		Starlight:Notification({
+-			Title = "shitty executor",
++			Title = "File System Error",
+ 			Icon = 0,
+-			Content = identifyexecutor() .. " is so shit bro.\n your file system is just broken 💀",
++			Content = `Config folder "{tostring(path)}" is unavailable in {identifyexecutor and identifyexecutor() or "this executor"}.`,
+ 		}, "hdajdnj")
+ 		return {}
+ 	end
+@@ -11565,8 +11757,8 @@
+ 	for i = 1, #list do
+ 		local file = list[i]
+ 		if file:sub(-#Starlight.FileSystem.FileExtension) == Starlight.FileSystem.FileExtension then
+-			local pos = file:find(Starlight.FileSystem.FileExtension, 1, true)
+-			local start = pos
++			local start = #file - #Starlight.FileSystem.FileExtension + 1
++			local pos = start
+ 
+ 			local char = file:sub(pos, pos)
+ 			while char ~= "/" and char ~= "\\" and char ~= "" do
+@@ -11594,14 +11786,14 @@
+ 	if
+ 		Starlight.FileSystem.AutoloadConfigPath and isfile(Starlight.FileSystem.AutoloadConfigPath .. "autoload.txt")
+ 	then
+-		local name = readfile(Starlight.FileSystem.AutoloadConfigPath .. "autoload.txt")
++		local name = readfile(Starlight.FileSystem.AutoloadConfigPath .. "autoload.txt"):gsub("^%s+", ""):gsub("%s+$", "")
+ 
+ 		local success, err = Starlight.FileSystem:LoadConfig(name, Starlight.FileSystem.AutoloadConfigPath)
+ 		if not success then
+ 			Starlight:Notification({
+ 				Title = "Autoloading Error",
+ 				Icon = 6031071057,
+-				Content = "Failed to load autoload config: " .. err,
++				Content = "Failed to load autoload config: " .. tostring(err),
+ 			})
+ 			return
+ 		end
+@@ -12059,35 +12251,55 @@
  	return Starlight.Premium.Active == true
  end
  

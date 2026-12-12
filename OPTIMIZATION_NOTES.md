@@ -1,6 +1,6 @@
 # Starlight — Optimization and Source Audit Notes
 
-This file summarizes the edits made to the supplied Roblox Luau UI library. Items 1 to 11 are the first optimisation pass, items 14 to 23 are the later bug-review pass, and items 12 and 13 cover the Acrylic module. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
+This file summarizes the edits made to the supplied Roblox Luau UI library. Items 1 to 11 are the first optimisation pass, items 14 to 23 are the later bug-review pass, and items 12 and 13 cover the Acrylic module. Items 24 to 32 are a third pass that used the Luau compiler and analyzer. It applies to `Prerelease Beta 5.03Meow` (interface build `B5B9`), as declared in `Source.lua`. The code was inspected statically. No Roblox Studio client, executor, or Luau compiler/analyzer was available for runtime verification, so these changes must be tested before release.
 
 ## Changes applied to `Source.lua`
 
@@ -137,7 +137,55 @@ All changes are in `Source.lua`. `SOURCE_CHANGES.patch` is the full diff from th
 - The Studio demo still calls `NebulaIcons:GetIcon` and errors without the module.
 - Toggle, slider, input, and button callbacks are not defaulted.
 - Primary and secondary buttons ignore `NotifyOnCallbackError`.
-- The `Ctrl+F` search hotkey ignores whether the key press was already handled.
+- (Fixed in item 28.) The `Ctrl+F` search hotkey now respects `processed`.
+
+## Analyzer pass (items 24 to 32)
+
+This pass ran `luau-compile` and `luau-analyze` over `Source.lua` and the Acrylic sources. `Source.lua` compiles with no syntax errors. The analyzer reports only Roblox and executor globals it does not know (expected outside Studio) plus lint warnings. The fixes below come from the findings and from reading the flagged code. Still not run in Studio or an executor.
+
+### 24. Config functions returned a truthy string when unavailable
+
+**Original issue:** `SaveConfig` and `LoadConfig` returned the bare string `"Config system unavailable."` in Studio or without file functions. Callers use `local success, returned = ...`, so `success` was that string (truthy). The UI reported "Configuration Created" and "Autoloaded Configuration" when nothing happened.
+
+**Change:** Both return `false, "Config system unavailable."`. `RefreshConfigList` returns `{}` in that case (it was a string used as dropdown `Options`).
+
+### 25. Theme Create and Overwrite always reported success
+
+**Original issue:** Both buttons wrapped the work in `pcall` and only checked pcall's first value. An inner `return false, "Unable to encode..."` or the "File System unavailable" return still made pcall succeed, so the "Theme Created / Updated" notification showed. The failure branch also concatenated a possibly non-string value.
+
+**Change:** The inner function now returns `true` or `false, message`, the outer code reads all three pcall results, and messages go through `tostring`. The create button no longer calls `isfile` before checking it exists.
+
+### 26. Config name validation
+
+**Original issue:** `SaveConfig`, `LoadConfig` and autosave used the file name as given, so `../x` or names with slashes wrote outside the configs folder.
+
+**Change:** Names must be non-empty and contain no `/`, `\` or `..`. Otherwise the call returns `false, "Invalid config name."`. This closes the "config path names are only partly sanitized" row of the table below.
+
+### 27. Slider validation
+
+**Original issue:** A missing or reversed `Range` or a zero `Increment` caused divide-by-zero (`NaN` progress) or an unclear nil-index error.
+
+**Change:** `Range` must be two numbers with `min < max` or `CreateSlider` raises a clear error. `CurrentValue` is clamped into the range, and an invalid `Increment` becomes `1`.
+
+### 28. `Ctrl+F` ignored `processed`
+
+**Change:** The search hotkey now does nothing when the key press was already handled by the game or a text box.
+
+### 29. Stale `Camera` upvalue
+
+**Change:** `Source.lua` listens for `workspace.CurrentCamera` changes and updates its `Camera` reference (disconnected on destroy with the other connections). Already-positioned windows are not moved.
+
+### 30. `RefreshConfigList` fixes
+
+**Change:** The "not a folder" message no longer calls `identifyexecutor()` unguarded (it errors when that function is missing) and no longer uses profanity. The config file name is cut using the last occurrence of the extension instead of the first.
+
+### 31. Autoload fixes
+
+**Change:** `LoadAutoloadConfig` trims whitespace and newlines around the name read from `autoload.txt`, and the error notification no longer concatenates a nil value.
+
+### 32. Cleanup
+
+**Change:** Removed the duplicated "Interface Variables" block (the variables were declared twice and shadowed). The two "Autoload Cleared" notifications passed an unused extra argument to `string.format`.
 
 ### About `SOURCE_CHANGES.patch`
 
@@ -181,11 +229,9 @@ The updated Acrylic code only takes effect once it is hosted or bundled as descr
 | `PromptDialog` has its modal return commented out | Consumers cannot reliably retain a modal handle | Return a modal controller with `Close`/`Destroy` methods. |
 | Asynchronous element construction | `Instance` may not be ready immediately after a constructor returns (groupboxes build in `task.spawn`) | Build synchronously or expose `Ready` and `OnReady`. |
 | Connections created directly throughout element methods | Destroying a control may leave active listeners or loops | Give each control a connection registry and disconnect it on `Destroy`. |
-| Camera references may become stale after `CurrentCamera` changes | `Source.lua` captures `Camera` once at startup (the Acrylic modules now handle camera changes) | Listen for `Workspace:GetPropertyChangedSignal("CurrentCamera")` and rebind camera signals. |
+| Blur render code in `Source.lua` binds to the camera that existed when each blur was created | The `Camera` reference now updates, but existing blur parts stay parented to the old camera folder | Rebuild blur parts on camera change, or use the fixed Acrylic module. |
 | Acrylic init and blur modules have multiple representations | Editing one source copy may not affect deployed bundle | Set up a reproducible build and a single versioned artifact pipeline. |
-| Slider input validation is limited | Invalid/degenerate ranges can cause bad math or display state | Validate numeric bounds and increments before constructing the slider. |
 | Theme input is not schema-validated | Incomplete custom themes can assign nil or wrong types | Validate every group/key/value type before `SetTheme`. |
-| Config path names are only partly sanitized | The prebuilt Create Config button strips `/` and `\\`, but `SaveConfig`, `LoadConfig`, and `ImportConfig` do not normalize names, so traversal patterns can cause unexpected locations | Normalize and reject unsafe names in the file-system layer. |
 | Remote Acrylic source is compiled without hash/signature verification | A modified remote response executes as code. Source is cached on disk after the first download, so a bad response persists until `StarlightAcrylicRefresh` is set | Pin the version and verify a trusted digest/signature before `loadstring`. |
 
 ## Recommended test order
@@ -206,4 +252,4 @@ Host or bundle the updated Acrylic module first (item 13), otherwise executors k
 
 ## Verification statement
 
-These are static source-level changes. No Luau compiler, Roblox Studio session, executor session, or live game test was available during this pass. The edits have not been runtime-certified. Verify the resulting project in the target Roblox environment before publishing it.
+Items 1 to 23 were static source-level changes made without a compiler. Items 24 to 32 were checked with `luau-compile` (no syntax errors) and `luau-analyze`. No Roblox Studio session, executor session, or live game test was available in any pass. The edits have not been runtime-certified. Verify the resulting project in the target Roblox environment before publishing it.

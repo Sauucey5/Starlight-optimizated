@@ -255,14 +255,14 @@ Use `Starlight:FindKeybindConflicts()` to find keys that are bound more than onc
 
 | Field | Notes |
 |---|---|
-| `Range` | `{min, max}`. Required. |
-| `CurrentValue` | Defaults to `Range[1]`. |
-| `Increment` | Defaults to `1`. |
+| `Range` | `{min, max}` numbers with `min < max`. Required. |
+| `CurrentValue` | Defaults to `Range[1]`. Clamped into `Range`. |
+| `Increment` | Defaults to `1`. A non-number or a value of `0` or less is replaced with `1`. |
 | `HideMax` | Hides the maximum label. Defaults to `false`. |
 | `Suffix` | Text after the value. `"%"` is written without a space. |
 | `Callback(number)` | |
 
-The slider does not check that `Range` or `Increment` are valid numbers.
+`CreateSlider` raises an error if `Range` is missing, is not two numbers, or has `min >= max`.
 
 ### Input
 
@@ -394,7 +394,9 @@ Elements with `IgnoreConfig = true` are skipped.
 | `Starlight:LoadAutoloadConfig()` | none | Loads the config named in `autoload.txt` in the configs folder. |
 | `Starlight:LoadAutoloadTheme()` | none | Loads the theme named in `autoload.txt` in the themes folder. |
 
-Config and theme functions return `"Config system unavailable."` in Studio or when the file functions are missing.
+In Studio or when the file functions are missing, `SaveConfig`, `LoadConfig` and `EnableAutosave` return `false, "Config system unavailable."`, and `RefreshConfigList` returns an empty table. `SaveConfig`, `LoadConfig` and `EnableAutosave` also return `false, "Invalid config name."` when the file name is empty or contains `/`, `\` or `..`.
+
+`Starlight:LoadAutoloadConfig()` and `Starlight:LoadAutoloadTheme()` still return the string `"Config system unavailable."` in those environments.
 
 Config entries are applied after the elements that they target have been created. Callbacks may run before every value is restored.
 
@@ -468,13 +470,14 @@ See `OPTIMIZATION_NOTES.md`, items 14 to 23, for the full list. The ones that ch
 - `InitialCallback` (switch, checkbox), `SyncToggleState` (bind), and `Enter` (type 2 dialog) can now be set to `false`.
 - Renaming or destroying those four elements keeps the registry correct. A missing `Callback` no longer shows "Callback Error".
 - A missing `NebulaIcons` module no longer stops the library loading in Studio.
+- `SaveConfig` and `LoadConfig` now return `false, message` (not a bare string) when the config system is unavailable, so callers no longer treat that as success. Config names are validated. The prebuilt theme Create and Overwrite buttons now report encode and file-system failures instead of showing success. `CreateSlider` validates `Range` and `Increment`. `Ctrl+F` search ignores key presses that the game already handled (such as typing in a chat box). The camera reference follows `CurrentCamera` changes.
 
 ## Limitations
 
 - **Acrylic needs re-hosting.** `Modules/Acrylic/` was fixed (one shared gate, per-component cleanup, camera changes), but executors download the Acrylic module from a remote host. Host the updated `Modules/Acrylic/Build.luau` and set `getgenv().StarlightAcrylicSource`, or they keep running the old module. See `OPTIMIZATION_NOTES.md`, items 12 and 13.
 - **Element constructors are not all synchronous.** An element's `Instance` may not exist right after the constructor returns.
 - **Connections.** Element methods create connections directly and do not keep a registry. `Destroy` on an element does not disconnect every listener it created.
-- **Camera.** `Source.lua` captures `Camera` once at startup. The Acrylic modules now follow `CurrentCamera` changes, but window positioning code in `Source.lua` does not.
+- **Camera.** `Source.lua` now re-reads `workspace.CurrentCamera` when it changes. Window positions that were already computed are not recalculated until the window is next moved or reset.
 - **Not tested at runtime.** The source changes listed in `OPTIMIZATION_NOTES.md` have not been checked in Studio or an executor.
 - **Studio demo.** The `Testing` block calls `NebulaIcons:GetIcon`, so it still errors in Studio without that module.
 - **Missing callbacks.** Toggle, slider, input, and button callbacks are not defaulted. Always pass a `Callback`.

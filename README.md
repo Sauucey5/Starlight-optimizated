@@ -47,7 +47,7 @@ See [Documentation.md](Documentation.md) for every option, the config system, th
 
 ### Status
 
-This release has been checked by reading the code and reviewed for bugs (see items 14 to 23 in `OPTIMIZATION_NOTES.md`). It has not been runtime-tested in Studio or an executor. Some documented features are not implemented. The Acrylic fixes only take effect after you host the updated `Build.luau`. See `OPTIMIZATION_NOTES.md` for details.
+This release has been checked by reading the code and reviewed for bugs (see items 14 to 32 in `OPTIMIZATION_NOTES.md`). It compiles with the Luau compiler and passes the analyzer apart from unknown Roblox and executor globals. It has not been runtime-tested in Studio or an executor. Some documented features are not implemented. The Acrylic fixes only take effect after you host the updated `Build.luau`. See `OPTIMIZATION_NOTES.md` for details.
 
 > Maybe Star The Repo?
 

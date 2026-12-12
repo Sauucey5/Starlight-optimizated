@@ -996,6 +996,14 @@ end
 
 local connections = {}
 
+-- Keep the Camera upvalue valid when the game swaps workspace.CurrentCamera.
+connections.__cameraChanged = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	local newCamera = workspace.CurrentCamera
+	if newCamera then
+		Camera = newCamera
+	end
+end)
+
 --// ENDSECTION
 
 --// SECTION : Methods
@@ -1696,7 +1704,8 @@ end
 
 connections.__searchHotkey = UserInputService.InputBegan:Connect(function(input, processed)
 	if
-		input.KeyCode == Enum.KeyCode.F
+		not processed
+		and input.KeyCode == Enum.KeyCode.F
 		and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl))
 		and Starlight.Window
 		and not Starlight.Minimized
@@ -2898,17 +2907,6 @@ StarlightUI:WaitForChild("Drag").Position = UDim2.new(
 		+ StarlightUI.MainWindow.Size.Y.Offset
 		+ 10
 )
-
---// SUBSECTION : Interface Variables
-
-local mainWindow: Frame = StarlightUI.MainWindow
-local Resources = StarlightUI.Resources
-local navigation: Frame = mainWindow.Sidebar.Navigation
-local tabs: Frame = mainWindow.Content.ContentMain.Elements
-local Resizing = false -- Not Implemented as of Alpha Release 2
-local ResizePos = false -- Not Implemented as of Alpha Release 2
-
-local GUICanvasSize = { X = Camera.ViewportSize.X, Y = Camera.ViewportSize.Y - GuiInset }
 
 --// SUBSECTION : Interface Variables
 
@@ -6976,8 +6974,22 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					}
 					]]
 
-					ElementSettings.CurrentValue = ElementSettings.CurrentValue or ElementSettings.Range[1]
-					ElementSettings.Increment = ElementSettings.Increment or 1
+					local sliderRange = ElementSettings.Range
+					if type(sliderRange) ~= "table" or type(sliderRange[1]) ~= "number" or type(sliderRange[2]) ~= "number" then
+						error("Starlight | CreateSlider requires Range = { min, max } (numbers).", 2)
+					end
+					if sliderRange[1] >= sliderRange[2] then
+						error("Starlight | CreateSlider Range minimum must be lower than its maximum.", 2)
+					end
+
+					ElementSettings.CurrentValue = math.clamp(
+						tonumber(ElementSettings.CurrentValue) or sliderRange[1],
+						sliderRange[1],
+						sliderRange[2]
+					)
+					if type(ElementSettings.Increment) ~= "number" or ElementSettings.Increment <= 0 then
+						ElementSettings.Increment = 1
+					end
 					ElementSettings.HideMax = ElementSettings.HideMax or false
 					ElementSettings.Suffix = ElementSettings.Suffix
 						and (ElementSettings.Suffix == "%" and `{ElementSettings.Suffix}` or ` {ElementSettings.Suffix}`)
@@ -10513,7 +10525,7 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						newName.CurrentValue = string.gsub(newName.CurrentValue, "\\", " ")
 
 						if
-							isfile(`{themesPath}/{newName.CurrentValue}{Starlight.FileSystem.FileExtension}`)
+							(isfile and isfile(`{themesPath}/{newName.CurrentValue}{Starlight.FileSystem.FileExtension}`))
 							or themesArray[newName.CurrentValue]
 						then
 							Starlight:Notification({
@@ -10524,9 +10536,9 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 							return
 						end
 
-						local success, returned = pcall(function()
-							if isStudio or not isfile then
-								return "File System unavailable."
+						local callOk, success, returned = pcall(function()
+							if isStudio or not isfile or not writefile then
+								return false, "File System unavailable."
 							end
 
 							local fullPath = `{themesPath}/{newName.CurrentValue}{Starlight.FileSystem.FileExtension}`
@@ -10537,12 +10549,17 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 							end
 
 							writefile(fullPath, encoded)
+							return true
 						end)
+						if not callOk then
+							returned = success
+							success = false
+						end
 						if not success then
 							Starlight:Notification({
 								Title = "Theme Error",
 								Icon = 6031071057,
-								Content = "Unable to save Theme, return error: " .. returned,
+								Content = "Unable to save Theme, return error: " .. tostring(returned),
 							})
 							return
 						end
@@ -10642,9 +10659,9 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 							return
 						end
 
-						local success, returned = pcall(function()
-							if isStudio or not isfile then
-								return "File System unavailable."
+						local callOk, success, returned = pcall(function()
+							if isStudio or not isfile or not writefile then
+								return false, "File System unavailable."
 							end
 
 							local fullPath = `{themesPath}/{newThemeToApply}{Starlight.FileSystem.FileExtension}`
@@ -10655,12 +10672,17 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 							end
 
 							writefile(fullPath, encoded)
+							return true
 						end)
+						if not callOk then
+							returned = success
+							success = false
+						end
 						if not success then
 							Starlight:Notification({
 								Title = "Theme Error",
 								Icon = 6031071057,
-								Content = "Unable to overwrite theme, return error: " .. returned,
+								Content = "Unable to overwrite theme, return error: " .. tostring(returned),
 							})
 							return
 						end
@@ -10724,7 +10746,7 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						Starlight:Notification({
 							Title = "Autoload Cleared",
 							Icon = 6026568227,
-							Content = string.format("Disabled current autoload.", newThemeToApply),
+							Content = "Disabled current autoload.",
 						})
 					end,
 				}, "clearautoload")
@@ -11059,7 +11081,7 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						Starlight:Notification({
 							Title = "Autoload Cleared",
 							Icon = 6026568227,
-							Content = string.format("Disabled current autoload.", selectedConfig),
+							Content = "Disabled current autoload.",
 						})
 					end,
 					Style = 2,
@@ -11592,13 +11614,24 @@ function Starlight.FileSystem:ApplyConfig(json)
 	return true
 end
 
+-- Config names must be plain file names; reject anything that could leave the config folder.
+local function isSafeConfigName(name)
+	return type(name) == "string"
+		and name ~= ""
+		and not name:find("[/\\]")
+		and not name:find("..", 1, true)
+end
+
 function Starlight.FileSystem:SaveConfig(file, path)
-	if isStudio or not isfile then
-		return "Config system unavailable."
+	if isStudio or not isfile or not writefile then
+		return false, "Config system unavailable."
 	end
 
 	if not path or not file then
 		return false, "Please select a config file."
+	end
+	if not isSafeConfigName(file) then
+		return false, "Invalid config name."
 	end
 
 	local fullPath = `{path}{file}{Starlight.FileSystem.FileExtension}`
@@ -11617,11 +11650,14 @@ end
 
 function Starlight.FileSystem:LoadConfig(file, path)
 	if isStudio or not isfile then
-		return "Config system unavailable."
+		return false, "Config system unavailable."
 	end
 
 	if not path or not file then
 		return false, "Please select a config file."
+	end
+	if not isSafeConfigName(file) then
+		return false, "Invalid config name."
 	end
 
 	local fullPath = `{path}{file}{Starlight.FileSystem.FileExtension}`
@@ -11665,6 +11701,9 @@ function Starlight.FileSystem:EnableAutosave(file, path, interval)
 	if isStudio or not writefile then
 		return false, "Config system unavailable."
 	end
+	if not path or not isSafeConfigName(file) then
+		return false, "Invalid config name or path."
+	end
 	autosaveToken += 1
 	local token = autosaveToken
 	interval = math.max(tonumber(interval) or 30, 5)
@@ -11699,15 +11738,15 @@ function Starlight.FileSystem:DisableAutosave()
 end
 
 function Starlight.FileSystem:RefreshConfigList(path)
-	if isStudio or not isfile then
-		return "Config system unavailable."
+	if isStudio or not isfile or not isfolder or not listfiles then
+		return {}
 	end
 
 	if not isfolder(path) then
 		Starlight:Notification({
-			Title = "shitty executor",
+			Title = "File System Error",
 			Icon = 0,
-			Content = identifyexecutor() .. " is so shit bro.\n your file system is just broken 💀",
+			Content = `Config folder "{tostring(path)}" is unavailable in {identifyexecutor and identifyexecutor() or "this executor"}.`,
 		}, "hdajdnj")
 		return {}
 	end
@@ -11718,8 +11757,8 @@ function Starlight.FileSystem:RefreshConfigList(path)
 	for i = 1, #list do
 		local file = list[i]
 		if file:sub(-#Starlight.FileSystem.FileExtension) == Starlight.FileSystem.FileExtension then
-			local pos = file:find(Starlight.FileSystem.FileExtension, 1, true)
-			local start = pos
+			local start = #file - #Starlight.FileSystem.FileExtension + 1
+			local pos = start
 
 			local char = file:sub(pos, pos)
 			while char ~= "/" and char ~= "\\" and char ~= "" do
@@ -11747,14 +11786,14 @@ function Starlight:LoadAutoloadConfig()
 	if
 		Starlight.FileSystem.AutoloadConfigPath and isfile(Starlight.FileSystem.AutoloadConfigPath .. "autoload.txt")
 	then
-		local name = readfile(Starlight.FileSystem.AutoloadConfigPath .. "autoload.txt")
+		local name = readfile(Starlight.FileSystem.AutoloadConfigPath .. "autoload.txt"):gsub("^%s+", ""):gsub("%s+$", "")
 
 		local success, err = Starlight.FileSystem:LoadConfig(name, Starlight.FileSystem.AutoloadConfigPath)
 		if not success then
 			Starlight:Notification({
 				Title = "Autoloading Error",
 				Icon = 6031071057,
-				Content = "Failed to load autoload config: " .. err,
+				Content = "Failed to load autoload config: " .. tostring(err),
 			})
 			return
 		end
