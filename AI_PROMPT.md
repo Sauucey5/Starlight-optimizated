@@ -37,6 +37,9 @@ Bind:      Box:CreateBind({ Name, CurrentValue = "E", HoldToInteract = false, Ca
 Label:     Box:CreateLabel({ Name, Icon? }, Index)
 Paragraph: Box:CreateParagraph({ Name, Content }, Index)
 Divider:   Box:CreateDivider()
+Tabbox:    local TB = Tab:CreateTabbox({ Name, Column, Tabs = {"Farm","Combat"}, Default? }, Index)
+           local farm = TB.Tabs.Farm  (or TB:AddTab("Farm")); farm has the same Create* methods as a Groupbox.
+           Element Indexes must be unique across the WHOLE tabbox. TB:SelectTab(name), TB:GetActiveTab().
 Always pass a Callback on buttons, toggles, sliders and inputs.
 
 Nested controls attach to a TOGGLE or LABEL object (not the groupbox):

@@ -163,6 +163,7 @@ local Box = Tab:CreateGroupbox({
 | Method | Description |
 |---|---|
 | `Tab:CreateGroupbox(GroupboxSettings, GroupIndex)` | Adds a groupbox. |
+| `Tab:CreateTabbox(TabboxSettings, TabboxIndex)` | Adds a groupbox with a tab strip. Settings: `Name`, `Icon`, `Column`, `Style`, `Tabs = {"A","B"}`, `Default`. Returns a tabbox with `AddTab(name)`, `SelectTab(name)`, `GetActiveTab()`, `Destroy()` and `Tabs[name]`. Each sub-tab has the normal groupbox `Create*` methods. Element Indexes must be unique across the whole tabbox. |
 | `Tab:Set(NewTabSettings)` | Replaces the tab's settings and updates its button label. |
 | `Tab:Destroy()` | Removes the tab's page and button. |
 | `Tab:BuildThemeGroupbox(Column, Style, ButtonsCentered)` | Adds a ready-made theme picker, editor, and theme save/load UI. |

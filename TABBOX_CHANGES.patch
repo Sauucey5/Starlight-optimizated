@@ -1,0 +1,231 @@
+--- Source.orig.lua	2026-12-16 19:58:01.515030812 +0000
++++ sl/Starlight-optimizated-master/Source.lua	2026-12-16 19:58:01.577955244 +0000
+@@ -5173,7 +5173,7 @@
+ 
+ 					if NewGroupboxSettings.Style == 1 then
+ 						Groupbox.Instance = tabs["Tab_TEMPLATE"].ScrollingCollumnTemplate["Groupbox_Style1"]:Clone()
+-						for i, v in pairs(Groupbox.Instance.PartContent:GetChildren()) do
++						for i, v in pairs(Groupbox.Instance.PART_Content:GetChildren()) do
+ 							if v.ClassName == "Frame" then
+ 								v:Destroy()
+ 							end
+@@ -9977,9 +9977,217 @@
+ 				return Starlight.Window.TabSections[Name].Tabs[TabIndex].Groupboxes[GroupIndex]
+ 			end
+ 
+-			--function Tab:CreateTabbox(TabboxSettings) -- coming soon
++			--// SUBSECTION : Tabbox (additive; only runs when a script calls it)
++			-- A groupbox with a tab strip at the top. Every sub-tab exposes the normal Groupbox
++			-- Create* methods, and switching tabs shows/hides that sub-tab's elements.
++			-- Element Indexes must be unique across the WHOLE tabbox (they all live in one groupbox).
++			local TABBOX_ELEMENT_METHODS = {
++				"CreateButton", "CreatePrimaryButton", "CreateSecondaryButton", "CreateToggle",
++				"CreateSwitch", "CreateCheckbox", "CreateSlider", "CreateInput", "CreateDropdown",
++				"CreateBind", "CreateLabel", "CreateParagraph", "CreateDivider",
++			}
++
++			function Tab:CreateTabbox(TabboxSettings, TabboxIndex)
++				--[[
++				TabboxSettings = {
++					Name = string, **
++					Icon = number/string, **
++					Column = number, **
++					Style = number, **
++					Tabs = { "Farm", "Combat" }, **   -- or call Tabbox:AddTab(name) afterwards
++					Default = string, **              -- tab shown first (defaults to the first tab)
++				}
++				]]
++				TabboxSettings = TabboxSettings or {}
++
++				local Group = Tab:CreateGroupbox({
++					Name = TabboxSettings.Name or "",
++					Icon = TabboxSettings.Icon,
++					Column = TabboxSettings.Column,
++					Style = TabboxSettings.Style,
++				}, TabboxIndex)
++
++				local Tabbox = {
++					Groupbox = Group,
++					Tabs = {},
++					Order = {},
++					Active = nil,
++					ClassName = "Tabbox",
++				}
++
++				local strip, stripButtons = nil, {}
++
++				local function refreshStrip()
++					if not strip then
++						return
++					end
++					for _, button in pairs(stripButtons) do
++						button:Destroy()
++					end
++					table.clear(stripButtons)
++
++					local count = #Tabbox.Order
++					for i, tabName in ipairs(Tabbox.Order) do
++						local isActive = Tabbox.Active ~= nil and Tabbox.Active.Name == tabName
++						local button = Instance.new("TextButton")
++						button.Name = "TABBOX_" .. tabName
++						button.LayoutOrder = i
++						button.AutoButtonColor = false
++						button.BorderSizePixel = 0
++						button.BackgroundTransparency = 0
++						button.Size = UDim2.new(1 / count, -math.ceil(4 * (count - 1) / count), 1, 0)
++						button.Text = tabName
++						button.TextSize = 13
++						button.Font = isActive and Enum.Font.GothamBold or Enum.Font.GothamMedium
++						button.TextTransparency = isActive and 0 or 0.35
++
++						local corner = Instance.new("UICorner")
++						corner.CornerRadius = UDim.new(0, 4)
++						corner.Parent = button
++
++						local underline = Instance.new("Frame")
++						underline.Name = "Underline"
++						underline.AnchorPoint = Vector2.new(0, 1)
++						underline.Position = UDim2.new(0, 0, 1, 0)
++						underline.Size = UDim2.new(1, 0, 0, 2)
++						underline.BorderSizePixel = 0
++						underline.Visible = isActive
++						underline.Parent = button
++
++						ThemeMethods.bindTheme(button, "BackgroundColor3", "Backgrounds.Dark")
++						ThemeMethods.bindTheme(button, "TextColor3", "Foregrounds.Light")
++						ThemeMethods.bindTheme(underline, "BackgroundColor3", "Accents.Main")
+ 
+-			--end
++						button.MouseButton1Click:Connect(function()
++							Tabbox:SelectTab(tabName)
++						end)
++
++						button.Parent = strip
++						stripButtons[tabName] = button
++					end
++				end
++
++				-- Elements are built in the background, so wait for the instance before hiding.
++				local function applyVisibility(sub, element)
++					if type(element) ~= "table" or type(element.SetVisible) ~= "function" then
++						return
++					end
++					task.spawn(function()
++						local waited = 0
++						while element.Instance == nil and waited < 2 do
++							waited += task.wait()
++						end
++						pcall(element.SetVisible, element, Tabbox.Active == sub)
++					end)
++				end
++
++				function Tabbox:AddTab(TabName)
++					assert(type(TabName) == "string" and TabName ~= "", "Tabbox:AddTab needs a name")
++					if Tabbox.Tabs[TabName] then
++						return Tabbox.Tabs[TabName]
++					end
++
++					local sub = { Name = TabName, Elements = {}, Tabbox = Tabbox }
++					for _, methodName in ipairs(TABBOX_ELEMENT_METHODS) do
++						sub[methodName] = function(_, ...)
++							local element = Group[methodName](Group, ...)
++							table.insert(sub.Elements, element)
++							applyVisibility(sub, element)
++							return element
++						end
++					end
++
++					Tabbox.Tabs[TabName] = sub
++					table.insert(Tabbox.Order, TabName)
++					if Tabbox.Active == nil or TabboxSettings.Default == TabName then
++						Tabbox.Active = sub
++						for _, other in pairs(Tabbox.Tabs) do
++							if other ~= sub then
++								for _, element in ipairs(other.Elements) do
++									applyVisibility(other, element)
++								end
++							end
++						end
++					end
++					refreshStrip()
++					return sub
++				end
++
++				function Tabbox:SelectTab(TabName)
++					local target = Tabbox.Tabs[TabName]
++					if not target or Tabbox.Active == target then
++						return
++					end
++					local previous = Tabbox.Active
++					Tabbox.Active = target
++					if previous then
++						for _, element in ipairs(previous.Elements) do
++							if type(element) == "table" and element.SetVisible then
++								pcall(element.SetVisible, element, false)
++							end
++						end
++					end
++					for _, element in ipairs(target.Elements) do
++						if type(element) == "table" and element.SetVisible then
++							pcall(element.SetVisible, element, true)
++						end
++					end
++					refreshStrip()
++				end
++
++				function Tabbox:GetActiveTab()
++					return Tabbox.Active and Tabbox.Active.Name or nil
++				end
++
++				function Tabbox:Destroy()
++					Group:Destroy()
++				end
++
++				-- Build the tab strip once the groupbox content frame exists.
++				task.spawn(function()
++					local waited = 0
++					while Group.ParentingItem == nil and waited < 2 do
++						waited += task.wait()
++					end
++					local parent = Group.ParentingItem
++					if not parent then
++						return
++					end
++
++					strip = Instance.new("Frame")
++					strip.Name = "TABBOX_STRIP"
++					strip.BackgroundTransparency = 1
++					strip.BorderSizePixel = 0
++					strip.Size = UDim2.new(1, 0, 0, 28)
++
++					local list = Instance.new("UIListLayout")
++					list.FillDirection = Enum.FillDirection.Horizontal
++					list.SortOrder = Enum.SortOrder.LayoutOrder
++					list.Padding = UDim.new(0, 4)
++					list.Parent = strip
++
++					local parentList = parent:FindFirstChildOfClass("UIListLayout")
++					if parentList and parentList.SortOrder == Enum.SortOrder.Name then
++						strip.Name = "!TABBOX_STRIP"
++					else
++						strip.LayoutOrder = -1000
++					end
++
++					strip.Parent = parent
++					refreshStrip()
++				end)
++
++				for _, TabName in ipairs(TabboxSettings.Tabs or {}) do
++					Tabbox:AddTab(TabName)
++				end
++				if TabboxSettings.Default then
++					Tabbox:SelectTab(TabboxSettings.Default)
++				end
++
++				return Tabbox
++			end
++
++			--// ENDSUBSECTION
+ 
+ 			function Tab:BuildThemeGroupbox(Column, Style, ButtonsCentered)
+ 				if ButtonsCentered == nil then
