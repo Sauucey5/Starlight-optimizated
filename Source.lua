@@ -5220,6 +5220,73 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					Groupbox = nil
 				end
 
+				--// SUBSECTION : Compatibility shims (additive)
+				-- The legacy constructors further down are disabled in this build, but existing scripts
+				-- still call them. These forward to the live Label/Toggle/Button code, so nothing new
+				-- is built from scratch. Returns the same kind of object the live constructors return.
+
+				function Groupbox:CreateDropdown(ElementSettings, Index)
+					ElementSettings = ElementSettings or {}
+					local options = ElementSettings.Options or {}
+					local current = ElementSettings.CurrentOption
+					if current == nil then
+						current = ElementSettings.MultipleOptions and {} or options[1]
+					end
+					local holder = Groupbox:CreateLabel({
+						Name = ElementSettings.Name or "Dropdown",
+						Icon = ElementSettings.Icon,
+					}, Index or ElementSettings.Name)
+					local dropdown = holder:AddDropdown({
+						Options = options,
+						CurrentOption = current,
+						MultipleOptions = ElementSettings.MultipleOptions,
+						Special = ElementSettings.Special,
+						IgnoreConfig = ElementSettings.IgnoreConfig,
+						Callback = ElementSettings.Callback or function() end,
+					}, (Index or ElementSettings.Name or "dropdown") .. "_dropdown")
+					return dropdown or holder, holder
+				end
+
+				function Groupbox:CreateSwitch(ElementSettings, Index)
+					ElementSettings = ElementSettings or {}
+					return Groupbox:CreateToggle(ElementSettings, Index or ElementSettings.Name)
+				end
+
+				function Groupbox:CreateCheckbox(ElementSettings, Index)
+					ElementSettings = ElementSettings or {}
+					return Groupbox:CreateToggle(ElementSettings, Index or ElementSettings.Name)
+				end
+
+				function Groupbox:CreateBind(ElementSettings, Index)
+					ElementSettings = ElementSettings or {}
+					local holder = Groupbox:CreateLabel({
+						Name = ElementSettings.Name or "Bind",
+						Icon = ElementSettings.Icon,
+					}, Index or ElementSettings.Name)
+					local bind = holder:AddBind({
+						CurrentValue = ElementSettings.CurrentValue,
+						HoldToInteract = ElementSettings.HoldToInteract,
+						SyncToggleState = ElementSettings.SyncToggleState,
+						Callback = ElementSettings.Callback or function() end,
+						OnChangedCallback = ElementSettings.OnChangedCallback or ElementSettings.ChangedCallback,
+					}, (Index or ElementSettings.Name or "bind") .. "_bind")
+					return bind or holder, holder
+				end
+
+				function Groupbox:CreatePrimaryButton(ElementSettings, Index)
+					ElementSettings = ElementSettings or {}
+					ElementSettings.Style = ElementSettings.Style or 1
+					return Groupbox:CreateButton(ElementSettings, Index or ElementSettings.Name)
+				end
+
+				function Groupbox:CreateSecondaryButton(ElementSettings, Index)
+					ElementSettings = ElementSettings or {}
+					ElementSettings.Style = ElementSettings.Style or 2
+					return Groupbox:CreateButton(ElementSettings, Index or ElementSettings.Name)
+				end
+
+				--// ENDSUBSECTION
+
 				--// SUBSECTION : Legacy User Methods
 
 				--[=[
