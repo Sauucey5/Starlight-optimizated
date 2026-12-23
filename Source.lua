@@ -7014,7 +7014,6 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 							padlock.TextSize = 16
 							padlock.Parent = ElementInstance
 							control.Visible = false
-							ElementInstance.Interactable = false
 						end
 					end
 
