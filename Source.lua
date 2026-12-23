@@ -6575,6 +6575,20 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					}
 					local Instances
 
+					-- Premium = true: shown to everyone, but locked unless WindowSettings.IsPremium
+					Element.PremiumLocked = ElementSettings.Premium == true and WindowSettings.IsPremium ~= true
+
+					local function guard(callback)
+						return function(...)
+							if not Element.PremiumLocked then
+								return callback(...)
+							end
+						end
+					end
+					if Element.PremiumLocked then
+						ElementSettings.Callback = guard(ElementSettings.Callback)
+					end
+
 					task.spawn(function()
 						Instances = {
 							Style1 = GroupboxTemplateInstance["Checkbox_TEMPLATE_Disabled"]:Clone(),
@@ -6594,6 +6608,9 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 						local knobcolor = Starlight.CurrentTheme.Foregrounds.Medium
 
 						local function Set(bool)
+							-- config loads and keybinds can't switch a locked toggle on
+							bool = bool and not Element.PremiumLocked
+
 							if bool then
 								Tween(Instances.Style1.Checkbox, { BackgroundTransparency = 0 })
 								Tween(Instances.Style1.Checkbox.Icon, { ImageTransparency = 0 })
@@ -6853,6 +6870,9 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 
 						function Element:Set(NewElementSettings, NewIndex)
 							NewIndex = NewIndex or Index
+							if Element.PremiumLocked and NewElementSettings.Callback then
+								NewElementSettings.Callback = guard(NewElementSettings.Callback)
+							end
 							local oldStyle = Element.Values.Style
 
 							for i, v in pairs(Element.Values) do
@@ -6970,10 +6990,31 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 					end
 
 					function Element:Unlock()
+						if Element.PremiumLocked then
+							return
+						end
 						for _, ElementInstance in pairs(Instances) do
 							ElementInstance.Lock_Overlay.Visible = false
 							ElementInstance.Interactable = true
 							ElementInstance.Lock_Overlay.Header.Text = ""
+						end
+					end
+
+					if Element.PremiumLocked then
+						-- swap the switch / checkbox for a padlock
+						for _, ElementInstance in pairs(Instances) do
+							local control = ElementInstance:FindFirstChild("Checkbox") or ElementInstance:FindFirstChild("Switch")
+							local padlock = Instance.new("TextLabel")
+							padlock.Name = "Padlock"
+							padlock.BackgroundTransparency = 1
+							padlock.AnchorPoint = control.AnchorPoint
+							padlock.Position = control.Position
+							padlock.Size = UDim2.fromOffset(22, 22)
+							padlock.Text = "🔒"
+							padlock.TextSize = 16
+							padlock.Parent = ElementInstance
+							control.Visible = false
+							ElementInstance.Interactable = false
 						end
 					end
 
@@ -8206,6 +8247,10 @@ Tab.Instances.Button.Interact["MouseButton1Click"]:Connect(Activate)
 											if input.KeyCode ~= Enum.KeyCode[NestedElement.Values.CurrentValue] then
 												return
 											end
+										end
+
+										if Parent and Parent.PremiumLocked then
+											return
 										end
 
 										if not NestedElement.Values.HoldToInteract then
